@@ -44,10 +44,10 @@ class SherpaModelInfo {
 /// - **Background Isolate Execution**: keeps all native C++ VAD & ASR completely off
 ///   the UI thread to prevent freezes and Android ANR crashes.
 class SherpaOnnxService {
-  // Tuned Silero VAD parameters for short/soft character dialogue & tight lip-sync.
-  static const double sileroThreshold = 0.30; // 0.28–0.35
-  static const double sileroMinSpeechDuration = 0.16; // 0.15s–0.20s
-  static const double sileroMinSilenceDuration = 0.25; // 0.20s–0.30s
+  // Tuned Silero VAD parameters for zero-skip short/soft character dialogue & tight lip-sync.
+  static const double sileroThreshold = 0.28; // 0.28–0.35 (max sensitivity for soft speech)
+  static const double sileroMinSpeechDuration = 0.15; // 0.15s–0.20s (never drop 1-word lines)
+  static const double sileroMinSilenceDuration = 0.22; // 0.20s–0.30s (crisp phrase splits)
   static const double sileroMaxSpeechDuration = 3.2; // 3.0s–3.5s
   static const int sileroWindowSize = 512; // 32ms at 16kHz
   static const double vadPadSeconds = 0.10; // 0.08s–0.12s pre/post padding

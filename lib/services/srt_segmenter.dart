@@ -19,9 +19,18 @@ class SrtSegmenter {
     caseSensitive: false,
   );
 
-  /// Returns true when [text] is purely a music, singing, BGM, silence, or
+  static final RegExp _standaloneNonSpeechLabel = RegExp(
+    r'^(?:sad\s+|soft\s+|loud\s+|dramatic\s+|upbeat\s+|background\s+|gentle\s+|slow\s+|fast\s+|epic\s+|tense\s+)?'
+    r'(?:music|bgm|singing|song|lyrics|instrumental|sound\s*effect|sfx|applause|cheering|laughter|sighing|crying|sobbing|silence|no\s*speech|background\s*noise|'
+    r'តន្ត្រី(?:\s*\S{1,12})?|ភ្លេង(?:\s*\S{1,12})?|ច្រៀង|បទចម្រៀង|សំឡេងផ្ទៃខាងក្រោយ|សំឡេងរំខាន|គ្មានសំឡេង|'
+    r'音乐|背景音乐|配乐|纯音乐|唱歌|歌唱|歌声|歌词|音效|掌声|笑声|哭声|沉默|无声)$',
+    caseSensitive: false,
+  );
+
+  /// Returns true ONLY when [text] is purely a music, singing, BGM, silence, or
   /// sound-effect annotation (such as `(តន្ត្រីសោកសៅ)`, `(ច្រៀង)`, `[singing]`,
-  /// `♪ ... ♪`) rather than actual character spoken dialogue.
+  /// `♪ ... ♪`, or standalone `"BGM"`). Never drops real spoken sentences such as
+  /// `"កុំយំ!"`, `"ឈប់សើចទៅ"`, `"Stop crying!"`, or `"我喜欢唱歌"`.
   static bool isNonSpeechCue(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return true;
@@ -34,17 +43,18 @@ class SrtSegmenter {
     if (_pureBracketedCue.hasMatch(trimmed)) {
       return true;
     }
-    // Strip outer brackets/punctuation and check if the entire cue is a music/SFX label.
+    // Strip outer brackets/punctuation.
     final stripped = trimmed
         .replaceAll(RegExp(r'^[\(\[\{（【\-\s]+|[\)\]\}\）】\-\s.!។]+$'), '')
         .trim();
     if (stripped.isEmpty) return true;
-    if (stripped.length <= 40 && _nonSpeechKeywords.hasMatch(stripped)) {
-      // If originally wrapped in parentheses/brackets OR very short pure music phrase, drop it.
-      final hadBrackets = RegExp(r'[\(\[\（\【]').hasMatch(trimmed);
-      if (hadBrackets || stripped.split(RegExp(r'\s+')).length <= 3) {
-        return true;
-      }
+    final hadBrackets = RegExp(r'[\(\[\（\【]').hasMatch(trimmed);
+    if (hadBrackets && stripped.length <= 40 && _nonSpeechKeywords.hasMatch(stripped)) {
+      return true;
+    }
+    // Unbracketed text is ONLY dropped when the ENTIRE string is a pure standalone SFX/music label!
+    if (_standaloneNonSpeechLabel.hasMatch(stripped)) {
+      return true;
     }
     return false;
   }

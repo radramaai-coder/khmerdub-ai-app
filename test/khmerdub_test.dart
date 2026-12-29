@@ -733,6 +733,136 @@ void main() {
         equals('Hello'),
       );
     });
+
+    test('preserves real spoken dialogue containing emotional/music words (never over-filters)', () {
+      expect(SrtSegmenter.isNonSpeechCue('កុំយំ!'), isFalse);
+      expect(SrtSegmenter.isNonSpeechCue('ឈប់សើចទៅ!'), isFalse);
+      expect(SrtSegmenter.isNonSpeechCue('Stop crying!'), isFalse);
+      expect(SrtSegmenter.isNonSpeechCue('我喜欢唱歌'), isFalse);
+      // Pure standalone labels and bracketed stage directions are still filtered
+      expect(SrtSegmenter.isNonSpeechCue('BGM'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('(តន្ត្រីសោកសៅ)'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('[singing]'), isTrue);
+    });
+
+    test('Pass 2 acoustic speech-gap catch-up recovers missed spoken dialogue automatically (zero-skip)', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('khmerdub_gap_catchup_');
+      try {
+        const sr = 16000;
+        const totalSec = 10;
+        final pcm = ByteData(totalSec * sr * 2);
+        // Spoken phrase 1 at 1.0s..2.5s AND spoken phrase 2 at 6.0s..7.5s!
+        for (int i = (1.0 * sr).round(); i < (2.5 * sr).round(); i++) {
+          pcm.setInt16(
+            i * 2,
+            (0.48 * math.sin(2 * math.pi * 210 * (i / sr)) * 32767).round(),
+            Endian.little,
+          );
+        }
+        for (int i = (6.0 * sr).round(); i < (7.5 * sr).round(); i++) {
+          pcm.setInt16(
+            i * 2,
+            (0.48 * math.sin(2 * math.pi * 260 * (i / sr)) * 32767).round(),
+            Endian.little,
+          );
+        }
+
+        final wavFile = File(p.join(tmpDir.path, 'two_lines.wav'));
+        await wavFile.writeAsBytes(
+          GeminiService.buildWavBytes(pcm.buffer.asUint8List()),
+        );
+
+        int reqCount = 0;
+        final mockClient = MockClient((req) async {
+          reqCount++;
+          // Pass 1 intentionally omits phrase 2 (6.0s..7.5s)!
+          // Pass 2 gap catch-up fires on the uncovered 6.0s..7.5s audio slice and recovers it!
+          final payload = reqCount == 1
+              ? '[{"start": "00:01.000", "end": "00:02.500", "text": "First spoken line.", "gender": "male"}]'
+              : '[{"start": "00:00.400", "end": "00:01.900", "text": "Recovered second line!", "gender": "female"}]';
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': payload},
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+
+        final service = GeminiService(client: mockClient);
+        var keys = const [
+          GeminiApiKey(id: 'k1', label: 'Key 1', apiKey: 'AIzaGapTest'),
+        ];
+        final segments = await service.transcribeAudio(
+          audioPath: wavFile.path,
+          keys: keys,
+          autoSwitchKey: true,
+          onKeysUpdated: (u) => keys = u,
+        );
+
+        expect(reqCount, equals(2)); // Pass 1 + Pass 2 gap recovery!
+        expect(segments.length, equals(2));
+        expect(segments[0].originalText, equals('First spoken line.'));
+        expect(segments[1].originalText, equals('Recovered second line!'));
+        expect(segments[1].startMs, inInclusiveRange(5800, 6200));
+        expect(segments[1].endMs, inInclusiveRange(7300, 7700));
+      } finally {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    test('uses zero-copy H.264 passthrough, GPU h264_mediacodec args, and anti-overlap lip-sync atempo', () {
+      // Already 1080p H.264 exported as 1080p -> instant zero-copy (-c:v copy)!
+      expect(
+        FfmpegService.buildVideoCodecArgs(
+          format: ExportFormat.hd1080,
+          isSourceHevc: false,
+          isSourceH264: true,
+          sourceWidth: 1080,
+          sourceHeight: 1920,
+        ),
+        equals('-c:v copy'),
+      );
+      // H.265 with hardware MediaCodec enabled -> uses GPU h264_mediacodec!
+      final hwArgs = FfmpegService.buildVideoCodecArgs(
+        format: ExportFormat.original,
+        isSourceHevc: true,
+        sourceWidth: 1080,
+        sourceHeight: 1920,
+        useHardwareMediaCodec: true,
+      );
+      expect(hwArgs, contains('-c:v h264_mediacodec'));
+      // Software 720p downscale uses fast_bilinear + zero-latency x264-params
+      final sw720 = FfmpegService.buildVideoCodecArgs(
+        format: ExportFormat.hd720,
+        isSourceHevc: false,
+        isSourceH264: true,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+      );
+      expect(sw720, contains('flags=fast_bilinear'));
+      expect(sw720, contains('-x264-params'));
+
+      // Anti-overlap lip-sync atempo: borrows small gap without overlapping next line
+      final tempoNoOverlap = FfmpegService.computeAlignedAtempoFactor(
+        actualTtsMs: 2600,
+        segmentStartMs: 1000,
+        segmentDurationMs: 1800,
+        nextSegmentStartMs: 2900, // Only 1900ms until next speaker!
+      );
+      expect(tempoNoOverlap, greaterThan(1.25));
+      expect(tempoNoOverlap, lessThanOrEqualTo(1.95));
+    });
   });
 
   group('GenderAiService Acoustic F0', () {

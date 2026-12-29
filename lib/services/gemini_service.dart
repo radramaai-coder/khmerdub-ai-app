@@ -432,6 +432,139 @@ class GeminiService {
     return (snappedStart, snappedEnd);
   }
 
+  /// Detects active speech islands (`>= minGapSpeechMs`) inside [envelope] that
+  /// were NOT covered by any segment in [localSegments] so Pass 2 catch-up can
+  /// transcribe every single missed phrase without ever leaving a spoken gap!
+  static List<(int startMs, int endMs)> findUncoveredSpeechGaps({
+    required SpeechEnvelope envelope,
+    required List<SrtSegment> localSegments,
+    required int chunkOffsetMs,
+    required int chunkDurationMs,
+    int minGapSpeechMs = 420,
+    int mergeNearbyMs = 900,
+    int padMs = 400,
+    int maxGapsPerChunk = 4,
+  }) {
+    if (!envelope.hasSpeech || envelope.frameRms.isEmpty) return const [];
+
+    final rms = envelope.frameRms;
+    final fm = envelope.frameMs;
+    final n = rms.length;
+    final covered = Uint8List(n);
+
+    // Mark covered frames with ±150ms tolerance so tight breath pauses don't re-trigger.
+    final int coverMarginFrames = (150 / fm).round();
+    for (final seg in localSegments) {
+      final relStart = seg.startMs - chunkOffsetMs;
+      final relEnd = seg.endMs - chunkOffsetMs;
+      if (relEnd <= 0 || relStart >= chunkDurationMs) continue;
+      final f0 = ((relStart ~/ fm) - coverMarginFrames).clamp(0, n - 1);
+      final f1 = ((relEnd ~/ fm) + coverMarginFrames).clamp(0, n - 1);
+      for (int f = f0; f <= f1; f++) {
+        covered[f] = 1;
+      }
+    }
+
+    final activeThresh = envelope.voiceThreshold * 1.15;
+    final minFrames = math.max(1, (minGapSpeechMs / fm).round());
+    final maxMicroPauseFrames = math.max(1, (220 / fm).round());
+
+    final rawIslands = <(int startMs, int endMs, double energySum)>[];
+    int? runStart;
+    int lastVoiced = -1;
+    int voicedCount = 0;
+    double energySum = 0.0;
+
+    void flushIsland() {
+      if (runStart != null && lastVoiced >= runStart! && voicedCount >= minFrames) {
+        final sMs = runStart! * fm;
+        final eMs = math.min(chunkDurationMs, (lastVoiced + 1) * fm);
+        if (eMs - sMs >= minGapSpeechMs) {
+          rawIslands.add((sMs, eMs, energySum));
+        }
+      }
+      runStart = null;
+      lastVoiced = -1;
+      voicedCount = 0;
+      energySum = 0.0;
+    }
+
+    for (int f = 0; f < n; f++) {
+      if (covered[f] == 1) {
+        flushIsland();
+        continue;
+      }
+      if (rms[f] >= activeThresh) {
+        runStart ??= f;
+        lastVoiced = f;
+        voicedCount++;
+        energySum += rms[f];
+      } else if (runStart != null && (f - lastVoiced) > maxMicroPauseFrames) {
+        flushIsland();
+      }
+    }
+    flushIsland();
+
+    if (rawIslands.isEmpty) return const [];
+
+    // Merge nearby missed islands so one compact catch-up clip covers adjacent phrases.
+    final merged = <(int startMs, int endMs, double score)>[];
+    for (final isl in rawIslands) {
+      if (merged.isEmpty) {
+        merged.add(isl);
+      } else {
+        final prev = merged.last;
+        if (isl.$1 <= prev.$2 + mergeNearbyMs) {
+          merged[merged.length - 1] = (
+            prev.$1,
+            math.max(prev.$2, isl.$2),
+            prev.$3 + isl.$3,
+          );
+        } else {
+          merged.add(isl);
+        }
+      }
+    }
+
+    // Prioritize strongest/longest missed regions if more than maxGapsPerChunk.
+    if (merged.length > maxGapsPerChunk) {
+      merged.sort((a, b) => b.$3.compareTo(a.$3));
+      merged.removeRange(maxGapsPerChunk, merged.length);
+      merged.sort((a, b) => a.$1.compareTo(b.$1));
+    }
+
+    return merged.map((g) {
+      final paddedStart = math.max(0, g.$1 - padMs);
+      final paddedEnd = math.min(chunkDurationMs, g.$2 + padMs);
+      return (paddedStart, paddedEnd);
+    }).toList();
+  }
+
+  /// Slices `[startMs, endMs]` out of a 16-bit mono PCM WAV chunk in pure Dart.
+  static Uint8List sliceWavSubRange(
+    Uint8List chunkWavBytes, {
+    required int startMs,
+    required int endMs,
+    int sampleRate = 16000,
+  }) {
+    if (chunkWavBytes.length <= 44) return chunkWavBytes;
+    final pcmLen = chunkWavBytes.length - 44;
+    final bytesPerSecond = sampleRate * 2;
+    final int rawStart = (((startMs / 1000.0) * bytesPerSecond).round() & ~1)
+        .clamp(0, pcmLen)
+        .toInt();
+    final int rawEnd = (((endMs / 1000.0) * bytesPerSecond).round() & ~1)
+        .clamp(rawStart, pcmLen)
+        .toInt();
+    if (rawEnd <= rawStart) return chunkWavBytes;
+    final slice = Uint8List.sublistView(
+      chunkWavBytes,
+      44 + rawStart,
+      44 + rawEnd,
+    );
+    return buildWavBytes(slice, sampleRate: sampleRate, channels: 1, bitsPerSample: 16);
+  }
+
   /// Parses Gemini timestamps in either `"MM:SS.mmm"` / `"HH:MM:SS.mmm"` /
   /// `"SS.mmm"` string format OR numeric milliseconds/seconds safely.
   static int? parseTimestampMs(dynamic raw, {int? maxChunkMs}) {
@@ -682,13 +815,13 @@ class GeminiService {
         final envelope = computeSpeechEnvelope10ms(chunk.wavBytes);
 
         final prompt = '''
-You are a precision lip-sync subtitle transcriber.
+You are a ZERO-OMISSION precision lip-sync subtitle transcriber.
 This audio clip is EXACTLY $chunkEndClock long (00:00.000 to $chunkEndClock).
-Transcribe EVERY human spoken dialogue phrase with exact lip-sync start and end timestamps.
-RULES:
-1. EXACT LIP-SYNC TIMING: Align start/end tightly to the exact moment each voice begins and stops within 00:00.000–$chunkEndClock.
-2. COMPLETE COVERAGE: Transcribe ALL speech from 00:00.000 to $chunkEndClock including soft/short 1–2 word utterances. Never stop early.
-3. SKIP NON-SPEECH & SINGING: Omit background music, singing/song lyrics, sound effects, laughter, sighs, and silence. If no speech exists, return [].
+Transcribe EVERY SINGLE human spoken dialogue line word-for-word from 00:00.000 all the way to $chunkEndClock.
+CRITICAL RULES:
+1. ZERO OMISSIONS: NEVER skip, summarize, or drop ANY spoken phrase — capture whispers, quick 1-word replies ("Yes", "No", "Wait", "Hey"), emotional exclamations, overlapping back-to-back replies, AND speech near the very end ($chunkEndClock).
+2. EXACT LIP-SYNC TIMING: Align start/end tightly to the exact moment each voice begins and stops within 00:00.000–$chunkEndClock.
+3. SKIP PURE NON-SPEECH & SINGING: Omit instrumental music, singing/song lyrics, sound effects, and silence. If no speech exists, return [].
 4. SHORT PHRASES: Keep lines concise (0.5s–3.0s) split at natural pauses.
 5. NO HALLUCINATION: Never repeat the same word/phrase in a loop.
 6. Detect speaker gender ("male" or "female").
@@ -752,56 +885,155 @@ RULES:
           return;
         }
 
-        final localSegments = <SrtSegment>[];
-        for (final item in parsed) {
-          final text = (item['text'] as String? ?? '').trim();
-          if (text.isEmpty ||
-              SrtSegmenter.isNonSpeechCue(text) ||
-              SrtSegmenter.isHallucinationRepetition(text)) {
-            continue;
+        void appendParsedItems(
+          List<Map<String, dynamic>> items, {
+          required int subOffsetMs,
+          required int subDurationMs,
+          required List<SrtSegment> target,
+          bool skipIfAlreadyCovered = false,
+        }) {
+          for (final item in items) {
+            final text = (item['text'] as String? ?? '').trim();
+            if (text.isEmpty ||
+                SrtSegmenter.isNonSpeechCue(text) ||
+                SrtSegmenter.isHallucinationRepetition(text)) {
+              continue;
+            }
+
+            final rawStart = parseTimestampMs(
+              item['start'] ?? item['start_ms'],
+              maxChunkMs: subDurationMs,
+            );
+            final rawEnd = parseTimestampMs(
+              item['end'] ?? item['end_ms'],
+              maxChunkMs: subDurationMs,
+            );
+            if (rawStart == null) continue;
+
+            final int subStart =
+                rawStart.clamp(0, math.max(0, subDurationMs - 120)).toInt();
+            final int fallbackEnd = math.min(subDurationMs, subStart + 1800);
+            final int subEnd = (rawEnd != null && rawEnd > subStart)
+                ? rawEnd.clamp(subStart + 220, subDurationMs).toInt()
+                : fallbackEnd;
+
+            final int initialLocalStart = subOffsetMs + subStart;
+            final int initialLocalEnd =
+                math.min(chunk.durationMs, subOffsetMs + subEnd);
+
+            // Acoustic lip-sync snapping: locks LLM timestamp to real speech onset/offset!
+            final (localStart, localEnd) = snapRangeToSpeechEnvelope(
+              envelope: envelope,
+              localStartMs: initialLocalStart,
+              localEndMs: initialLocalEnd,
+              maxDurationMs: chunk.durationMs,
+            );
+
+            final int globalStartMs = chunk.offsetMs + localStart;
+            final int globalEndMs = chunk.offsetMs + localEnd;
+            if (globalEndMs <= globalStartMs) continue;
+
+            if (skipIfAlreadyCovered) {
+              final overlapsExisting = target.any((existing) {
+                final overlapStart = math.max(existing.startMs, globalStartMs);
+                final overlapEnd = math.min(existing.endMs, globalEndMs);
+                final overlapMs = overlapEnd - overlapStart;
+                return overlapMs > 220 ||
+                    (overlapMs > 0 &&
+                        overlapMs >= (globalEndMs - globalStartMs) * 0.45);
+              });
+              if (overlapsExisting) continue;
+            }
+
+            target.add(
+              SrtSegment(
+                id: 'seg_${cIdx}_${target.length}_$globalStartMs',
+                index: 0,
+                startMs: globalStartMs,
+                endMs: globalEndMs,
+                originalText: text,
+                khmerText: '',
+                gender: SpeakerGender.fromString(item['gender'] as String?),
+              ),
+            );
           }
-
-          final rawStart = parseTimestampMs(
-            item['start'] ?? item['start_ms'],
-            maxChunkMs: chunk.durationMs,
-          );
-          final rawEnd = parseTimestampMs(
-            item['end'] ?? item['end_ms'],
-            maxChunkMs: chunk.durationMs,
-          );
-          if (rawStart == null) continue;
-
-          final int initialStart =
-              rawStart.clamp(0, math.max(0, chunk.durationMs - 150)).toInt();
-          final int fallbackEnd = math.min(chunk.durationMs, initialStart + 1800);
-          final int initialEnd = (rawEnd != null && rawEnd > initialStart)
-              ? rawEnd.clamp(initialStart + 250, chunk.durationMs).toInt()
-              : fallbackEnd;
-
-          // Acoustic lip-sync snapping: locks LLM timestamp to real speech onset/offset!
-          final (localStart, localEnd) = snapRangeToSpeechEnvelope(
-            envelope: envelope,
-            localStartMs: initialStart,
-            localEndMs: initialEnd,
-            maxDurationMs: chunk.durationMs,
-          );
-
-          final int globalStartMs = chunk.offsetMs + localStart;
-          final int globalEndMs = chunk.offsetMs + localEnd;
-          if (globalEndMs <= globalStartMs) continue;
-
-          localSegments.add(
-            SrtSegment(
-              id: 'seg_${cIdx}_${localSegments.length}_$globalStartMs',
-              index: 0,
-              startMs: globalStartMs,
-              endMs: globalEndMs,
-              originalText: text,
-              khmerText: '',
-              gender: SpeakerGender.fromString(item['gender'] as String?),
-            ),
-          );
         }
+
+        final localSegments = <SrtSegment>[];
+        appendParsedItems(
+          parsed,
+          subOffsetMs: 0,
+          subDurationMs: chunk.durationMs,
+          target: localSegments,
+        );
+
+        // PASS 2 ZERO-SKIP ACOUSTIC GAP CATCH-UP:
+        // Check 10ms speech envelope for ANY voiced dialogue islands missed in Pass 1!
+        final missedGaps = findUncoveredSpeechGaps(
+          envelope: envelope,
+          localSegments: localSegments,
+          chunkOffsetMs: chunk.offsetMs,
+          chunkDurationMs: chunk.durationMs,
+        );
+        for (final (gapStartMs, gapEndMs) in missedGaps) {
+          if (firstFatalError != null || isCancelled?.call() == true) break;
+          final gapDurMs = gapEndMs - gapStartMs;
+          if (gapDurMs < 400) continue;
+
+          try {
+            final gapWav = sliceWavSubRange(
+              chunk.wavBytes,
+              startMs: gapStartMs,
+              endMs: gapEndMs,
+            );
+            final gapEndClock = _formatClockMs(gapDurMs);
+            final catchUpPrompt = '''
+You are a ZERO-OMISSION speech recovery transcriber.
+This short clip is EXACTLY $gapEndClock long (00:00.000 to $gapEndClock).
+Listen very carefully for ANY human spoken dialogue (including soft, whispered, fast, or 1–2 word utterances) that may have been missed.
+If the clip contains ONLY background music, singing, sound effects, or silence with zero spoken dialogue, return [].
+Otherwise return ONLY a strict JSON array with exact "MM:SS.mmm" timestamps within 00:00.000–$gapEndClock:
+[{"start":"00:00.300","end":"00:01.400","text":"Missed spoken line","gender":"female"}]
+''';
+            final gapBody = {
+              'contents': [
+                {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/wav',
+                        'data': base64Encode(gapWav),
+                      },
+                    },
+                    {'text': catchUpPrompt},
+                  ],
+                },
+              ],
+              'generationConfig': {
+                'temperature': 0.0,
+                'maxOutputTokens': 2048,
+                'responseMimeType': 'application/json',
+              },
+            };
+            final rawGapText = await generateContentWithFailover(
+              keys: latestKeys,
+              autoSwitchKey: autoSwitchKey,
+              requestBody: gapBody,
+              onKeysUpdated: forwardKeysUpdated,
+            );
+            final gapItems = _extractJsonList(rawGapText);
+            appendParsedItems(
+              gapItems,
+              subOffsetMs: gapStartMs,
+              subDurationMs: gapDurMs,
+              target: localSegments,
+              skipIfAlreadyCovered: true,
+            );
+          } catch (_) {
+            // Never discard a completed Pass 1 chunk if a secondary gap check fails transiently.
+          }
+        }
+
         chunkSegments[cIdx] = localSegments;
       }
     }

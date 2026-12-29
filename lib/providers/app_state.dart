@@ -1196,13 +1196,42 @@ class AppState extends ChangeNotifier {
       text: 'កំពុង Export ${proj.title} (5%)',
     );
 
+    var workingProj = proj;
     try {
+      // ZERO-SKIP DUB GUARD: Before exporting video, ensure EVERY spoken line
+      // with Khmer text has a valid synthesized Edge TTS clip (e.g. if user
+      // edited a line or toggled gender right before hitting Export!).
+      if (format != ExportFormat.srtOnly && workingProj.segments.isNotEmpty) {
+        final hasMissingTts = workingProj.segments.any(
+          (s) =>
+              s.displayText.trim().isNotEmpty &&
+              !FfmpegService.isValidAudioFile(s.ttsAudioPath),
+        );
+        if (hasMissingTts) {
+          _editorStatusText = 'កំពុងបំពេញសំឡេងឃ្លាដែលនៅខ្វះឱ្យគ្រប់ 100% មុន Export...';
+          notifyListeners();
+          workingProj = await _executeTtsWithCheckpoints(
+            workingProj,
+            onStatusMessage: (msg) {
+              _editorStatusText = msg;
+              notifyListeners();
+            },
+            onProgress: (done, total, _) {
+              _editorProgress = 0.05 + (total > 0 ? (done / total) * 0.15 : 0.0);
+              _editorStatusText = 'បំពេញសំឡេង Edge TTS: $done/$total ឃ្លា...';
+              notifyListeners();
+            },
+          );
+          _replaceProject(workingProj);
+        }
+      }
+
       final outPath = await RetryHelper.runWithAutoRetry(
         (_) => ffmpegService.exportDubbedVideo(
-          project: proj,
+          project: workingProj,
           format: format,
-          removeOriginalVoice: proj.removeOriginalVoice,
-          keepBackgroundMusic: !proj.removeOriginalVoice,
+          removeOriginalVoice: workingProj.removeOriginalVoice,
+          keepBackgroundMusic: !workingProj.removeOriginalVoice,
           alignSpeechSpeedPreservePitch:
               _settings.alignSpeechSpeedPreservePitch,
           onProgress: (p, status) {
@@ -1225,7 +1254,7 @@ class AppState extends ChangeNotifier {
 
       if (format == ExportFormat.srtOnly) {
         _replaceProject(
-          proj.copyWith(
+          workingProj.copyWith(
             exportedSrtPath: outPath,
             statusMessage: 'បាន Export SRT',
           ),
@@ -1241,12 +1270,12 @@ class AppState extends ChangeNotifier {
       final galleryPath = await galleryService.saveVideoToGallery(outPath);
 
       _replaceProject(
-        proj.copyWith(
+        workingProj.copyWith(
           exportedVideoPath: outPath,
           status: ProjectStatus.completed,
           progress: 1.0,
           statusMessage: 'រួចរាល់ 100%',
-          checkpoint: proj.checkpoint.copyWith(
+          checkpoint: workingProj.checkpoint.copyWith(
             exportCompleted: true,
             gallerySavedPath: galleryPath,
             clearLastFailedStep: true,
@@ -1262,8 +1291,8 @@ class AppState extends ChangeNotifier {
       _editorErrorMessage = cleanMsg;
       _editorStatusText = 'Export វីដេអូបរាជ័យ';
       _replaceProject(
-        proj.copyWith(
-          checkpoint: proj.checkpoint.copyWith(
+        workingProj.copyWith(
+          checkpoint: workingProj.checkpoint.copyWith(
             lastFailedStep: PipelineStep.exportVideo,
             lastError: cleanMsg,
           ),

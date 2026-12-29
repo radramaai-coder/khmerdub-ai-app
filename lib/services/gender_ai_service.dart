@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -9,9 +10,8 @@ import '../models/srt_segment.dart';
 
 /// Offline Gender AI classifier (`[ប្រុស]` vs `[ស្រី]`).
 ///
-/// Uses fundamental frequency (F0) autocorrelation analysis over voiced speech
-/// frames from 16kHz 16-bit mono PCM WAV audio. Male speech typically centers
-/// around 85–165 Hz while female speech centers around 170–310 Hz.
+/// Runs fundamental frequency (F0) autocorrelation analysis in a background
+/// Dart [Isolate] over 16kHz 16-bit mono PCM WAV audio so the UI never janks.
 class GenderAiService {
   static const int _sampleRate = 16000;
   static const double _femalePitchThresholdHz = 168.0;
@@ -51,7 +51,7 @@ class GenderAiService {
   }
 
   /// Classifies speaker gender (`[ប្រុស]` / `[ស្រី]`) for every SRT segment
-  /// using the extracted 16kHz mono PCM WAV file.
+  /// off the main UI thread using [Isolate.run].
   Future<List<SrtSegment>> detectGendersForSegments({
     required String wav16kPath,
     required List<SrtSegment> segments,
@@ -62,37 +62,38 @@ class GenderAiService {
       return segments;
     }
 
-    final bytes = await file.readAsBytes();
-    final pcmSamples = _extractPcm16Samples(bytes);
-    if (pcmSamples.isEmpty) return segments;
-
-    final List<SrtSegment> updated = [];
-    for (final seg in segments) {
-      final startSample =
-          ((seg.startMs / 1000.0) * _sampleRate).round().clamp(0, pcmSamples.length);
-      final endSample = ((seg.endMs / 1000.0) * _sampleRate)
-          .round()
-          .clamp(startSample, pcmSamples.length);
-
-      if (endSample - startSample < 800) {
-        updated.add(seg);
-        continue;
+    final ranges = segments.map((s) => (s.startMs, s.endMs)).toList();
+    final detectedGenders = await Isolate.run<List<SpeakerGender?>>(() {
+      final bytes = File(wav16kPath).readAsBytesSync();
+      final pcmSamples = _extractPcm16Samples(bytes);
+      if (pcmSamples.isEmpty) {
+        return List<SpeakerGender?>.filled(ranges.length, null);
       }
 
-      final slice = pcmSamples.sublist(startSample, endSample);
-      final estimatedF0 = estimateMedianF0Hz(slice, sampleRate: _sampleRate);
-      if (estimatedF0 == null) {
-        updated.add(seg);
-        continue;
-      }
+      return List<SpeakerGender?>.generate(ranges.length, (i) {
+        final (startMs, endMs) = ranges[i];
+        final startSample =
+            ((startMs / 1000.0) * _sampleRate).round().clamp(0, pcmSamples.length);
+        final endSample = ((endMs / 1000.0) * _sampleRate)
+            .round()
+            .clamp(startSample, pcmSamples.length);
+        if (endSample - startSample < 800) return null;
 
-      final detected = estimatedF0 >= _femalePitchThresholdHz
-          ? SpeakerGender.female
-          : SpeakerGender.male;
-      updated.add(seg.copyWith(gender: detected));
-    }
+        final slice = pcmSamples.sublist(startSample, endSample);
+        final f0 = estimateMedianF0Hz(slice, sampleRate: _sampleRate);
+        if (f0 == null) return null;
+        return f0 >= _femalePitchThresholdHz
+            ? SpeakerGender.female
+            : SpeakerGender.male;
+      });
+    });
 
-    return updated;
+    return List<SrtSegment>.generate(segments.length, (i) {
+      final detected = detectedGenders[i];
+      return detected == null
+          ? segments[i]
+          : segments[i].copyWith(gender: detected);
+    });
   }
 
   /// Pure-Dart median F0 estimator (Hz) over voiced 30ms frames using normalized

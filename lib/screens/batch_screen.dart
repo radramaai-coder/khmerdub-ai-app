@@ -69,10 +69,85 @@ class BatchScreen extends StatelessWidget {
     final state = context.watch<AppState>();
     final settings = state.settings;
     final queue = state.batchQueue;
+    final failedEpisodes = state.failedBatchEpisodes;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: [
+        // Red Summary Alert Banner listing all failed episodes + 1-tap Retry Failed
+        if (failedEpisodes.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.all(14),
+            margin: const EdgeInsets.only(bottom: 14),
+            decoration: BoxDecoration(
+              color: AppColors.danger.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: AppColors.danger,
+                width: 1.5,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      color: AppColors.danger,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'មានបញ្ហា៖ ${failedEpisodes.map((e) => 'ភាគ ${e.episodeNumber.toString().padLeft(2, '0')}').join(', ')}',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFFCA5A5),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'ភាគដែលមានបញ្ហានឹងបន្តដំណើរការពីចំណុច Checkpoint ចុងក្រោយ ដោយមិនចាប់ផ្តើមពីដំបូងឡើយ។',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 42,
+                  child: FilledButton.icon(
+                    onPressed: state.isBatchRunning
+                        ? null
+                        : () => state.retryFailedBatchItems(),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.danger,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text(
+                      'សាកល្បងឡើងវិញ (Retry Failed)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
         // Top Control Card
         Container(
           padding: const EdgeInsets.all(16),
@@ -474,7 +549,8 @@ class BatchScreen extends StatelessWidget {
             ),
           )
         else
-          ...queue.map((item) {
+          ...List.generate(queue.length, (idx) {
+            final item = queue[idx];
             final project = state.findProjectById(item.projectId);
             if (project == null) return const SizedBox.shrink();
             final isSelected =
@@ -482,6 +558,7 @@ class BatchScreen extends StatelessWidget {
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: _BatchQueueCard(
+                episodeNumber: idx + 1,
                 project: project,
                 item: item,
                 showCheckbox: state.isBatchSelectMode,
@@ -553,6 +630,7 @@ class _ControlSwitchRow extends StatelessWidget {
 }
 
 class _BatchQueueCard extends StatelessWidget {
+  final int episodeNumber;
   final VideoProject project;
   final BatchQueueItem item;
   final bool showCheckbox;
@@ -561,6 +639,7 @@ class _BatchQueueCard extends StatelessWidget {
   final ValueChanged<bool?> onCheckboxChanged;
 
   const _BatchQueueCard({
+    required this.episodeNumber,
     required this.project,
     required this.item,
     required this.showCheckbox,
@@ -571,6 +650,8 @@ class _BatchQueueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isFailed = item.stage == BatchStage.failed;
+    final epTag = 'ភាគ ${episodeNumber.toString().padLeft(2, '0')}';
     final color = switch (item.stage) {
       BatchStage.completed => AppColors.success,
       BatchStage.failed || BatchStage.cancelled => AppColors.danger,
@@ -579,7 +660,9 @@ class _BatchQueueCard extends StatelessWidget {
     };
 
     return Material(
-      color: AppColors.cardSurface,
+      color: isFailed
+          ? AppColors.danger.withValues(alpha: 0.08)
+          : AppColors.cardSurface,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -589,10 +672,10 @@ class _BatchQueueCard extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isSelected
-                  ? AppColors.primaryStart
-                  : AppColors.border,
-              width: isSelected ? 1.5 : 1,
+              color: isFailed
+                  ? AppColors.danger
+                  : (isSelected ? AppColors.primaryStart : AppColors.border),
+              width: isFailed ? 1.8 : (isSelected ? 1.5 : 1),
             ),
           ),
           child: Row(
@@ -613,19 +696,49 @@ class _BatchQueueCard extends StatelessWidget {
                 child: SizedBox(
                   width: 64,
                   height: 48,
-                  child: project.thumbnailPath != null &&
-                          File(project.thumbnailPath!).existsSync()
-                      ? Image.file(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (project.thumbnailPath != null &&
+                          File(project.thumbnailPath!).existsSync())
+                        Image.file(
                           File(project.thumbnailPath!),
                           fit: BoxFit.cover,
                         )
-                      : Container(
+                      else
+                        Container(
                           color: AppColors.background,
                           child: const Icon(
                             Icons.movie_outlined,
                             color: AppColors.textMuted,
                           ),
                         ),
+                      Positioned(
+                        left: 3,
+                        top: 3,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isFailed
+                                ? AppColors.danger
+                                : Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            epTag,
+                            style: const TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -644,30 +757,38 @@ class _BatchQueueCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 5),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 7,
-                            vertical: 2,
+                            vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.14),
+                            color: isFailed
+                                ? AppColors.danger
+                                : color.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
-                              color: color.withValues(alpha: 0.4),
+                              color: isFailed
+                                  ? AppColors.danger
+                                  : color.withValues(alpha: 0.4),
                             ),
                           ),
                           child: Text(
-                            item.stage.khmerLabel,
+                            isFailed
+                                ? item.failedBadgeLabel(episodeNumber)
+                                : item.stage.khmerLabel,
                             style: TextStyle(
                               fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: color,
+                              fontWeight: FontWeight.w700,
+                              color: isFailed ? Colors.white : color,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
                         Text(
                           project.codecBadge,
                           style: const TextStyle(
@@ -677,7 +798,21 @@ class _BatchQueueCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (item.progress > 0 && item.progress < 1) ...[
+                    if (isFailed &&
+                        item.errorMessage != null &&
+                        item.errorMessage!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        item.errorMessage!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFFFCA5A5),
+                        ),
+                      ),
+                    ],
+                    if (item.progress > 0 && item.progress < 1 && !isFailed) ...[
                       const SizedBox(height: 6),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(99),

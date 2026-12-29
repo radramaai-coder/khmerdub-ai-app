@@ -1,3 +1,4 @@
+import 'pipeline_checkpoint.dart';
 import 'srt_segment.dart';
 
 enum ProjectStatus {
@@ -110,6 +111,8 @@ class VideoProject {
   final String? statusMessage;
   final List<SrtSegment> segments;
   final bool removeOriginalVoice;
+  final ProjectCheckpoint checkpoint;
+  final int lastVideoPositionMs;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -129,6 +132,8 @@ class VideoProject {
     this.statusMessage,
     this.segments = const [],
     this.removeOriginalVoice = true,
+    this.checkpoint = const ProjectCheckpoint(),
+    this.lastVideoPositionMs = 0,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -205,6 +210,8 @@ class VideoProject {
     bool clearStatusMessage = false,
     List<SrtSegment>? segments,
     bool? removeOriginalVoice,
+    ProjectCheckpoint? checkpoint,
+    int? lastVideoPositionMs,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -225,6 +232,8 @@ class VideoProject {
           clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
       segments: segments ?? this.segments,
       removeOriginalVoice: removeOriginalVoice ?? this.removeOriginalVoice,
+      checkpoint: checkpoint ?? this.checkpoint,
+      lastVideoPositionMs: lastVideoPositionMs ?? this.lastVideoPositionMs,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? DateTime.now(),
     );
@@ -246,6 +255,8 @@ class VideoProject {
         'statusMessage': statusMessage,
         'segments': segments.map((s) => s.toJson()).toList(),
         'removeOriginalVoice': removeOriginalVoice,
+        'checkpoint': checkpoint.toJson(),
+        'lastVideoPositionMs': lastVideoPositionMs,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
       };
@@ -257,6 +268,7 @@ class VideoProject {
       orElse: () => ProjectStatus.pending,
     );
     final rawSegments = json['segments'] as List<dynamic>? ?? const [];
+    final rawCheckpoint = json['checkpoint'];
     return VideoProject(
       id: json['id'] as String? ?? '',
       title: json['title'] as String? ?? 'Untitled Video',
@@ -275,6 +287,10 @@ class VideoProject {
           .map((e) => SrtSegment.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
       removeOriginalVoice: json['removeOriginalVoice'] as bool? ?? true,
+      checkpoint: rawCheckpoint is Map
+          ? ProjectCheckpoint.fromJson(Map<String, dynamic>.from(rawCheckpoint))
+          : const ProjectCheckpoint(),
+      lastVideoPositionMs: (json['lastVideoPositionMs'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??

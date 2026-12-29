@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:ffmpeg_kit_flutter_new_min_gpl/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_min_gpl/ffmpeg_session.dart';
 import 'package:ffmpeg_kit_flutter_new_min_gpl/ffprobe_kit.dart';
@@ -64,7 +66,7 @@ class VideoProbeInfo {
 
 class FfmpegService {
   static const String _ultrafastH264Args =
-      '-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p';
+      '-c:v libx264 -preset ultrafast -tune fastdecode -crf 24 -threads 0 -pix_fmt yuv420p';
 
   /// Inspects video codec, dimensions, and duration via [FFprobeKit].
   Future<VideoProbeInfo> probeVideo(String videoPath) async {
@@ -152,18 +154,41 @@ class FfmpegService {
     return null;
   }
 
-  /// Extracts 16kHz mono 16-bit PCM WAV for Gemini AI (`audio/wav`),
-  /// Sherpa-ONNX (Offline ASR), and Gender AI analysis.
-  ///
-  /// Uses `pcm_s16le` instead of `libmp3lame` (disabled in min-gpl builds).
+  /// Extracts 16kHz mono 16-bit PCM WAV with multi-threading (`-threads 0`)
+  /// and content-hash disk caching so identical videos never re-extract WAV.
   Future<String> extractAudioWav16k(String videoPath, String projectId) async {
+    final srcFile = File(videoPath);
+    if (!await srcFile.exists()) {
+      throw Exception('រកមិនឃើញឯកសារវីដេអូដើម៖ $videoPath');
+    }
+
+    final stat = await srcFile.stat();
+    final cacheHash = sha256
+        .convert(
+          utf8.encode(
+            '$videoPath|${stat.size}|${stat.modified.millisecondsSinceEpoch}',
+          ),
+        )
+        .toString()
+        .substring(0, 16);
+
     final tempDir = await getTemporaryDirectory();
-    final outPath = p.join(tempDir.path, '${projectId}_16k.wav');
+    final wavDir = Directory(p.join(tempDir.path, 'khmerdub_wav_cache'));
+    if (!await wavDir.exists()) {
+      await wavDir.create(recursive: true);
+    }
+    final outPath = p.join(wavDir.path, 'asr_${cacheHash}_16k.wav');
+    final outFile = File(outPath);
+
+    // Cache hit: reuse existing extracted 16kHz WAV immediately!
+    if (await outFile.exists() && await outFile.length() > 44) {
+      return outPath;
+    }
+
     final cmd =
-        '-y -i ${_quote(videoPath)} -vn -acodec pcm_s16le -ar 16000 -ac 1 ${_quote(outPath)}';
+        '-y -i ${_quote(videoPath)} -vn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
     final session = await _executeAsyncWithLogs(cmd);
     final rc = await session.getReturnCode();
-    final outFile = File(outPath);
     if (!ReturnCode.isSuccess(rc) ||
         !await outFile.exists() ||
         await outFile.length() <= 44) {

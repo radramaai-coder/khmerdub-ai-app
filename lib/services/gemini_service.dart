@@ -238,34 +238,52 @@ CRITICAL REQUIREMENTS:
     return SrtSegmenter.enforceShortPhrases(rawSegments);
   }
 
-  /// Translates SRT segments into natural spoken Khmer suitable for voiceover dubbing
-  /// using `gemini-3.1-flash-lite`.
+  /// Translates pending SRT segments into natural spoken Khmer in large 35-line
+  /// JSON batches using `gemini-3.1-flash-lite`, skipping already-translated
+  /// lines for instant checkpoint resume and caching batches by content hash.
   Future<List<SrtSegment>> translateSegmentsToKhmer({
     required List<SrtSegment> segments,
     required List<GeminiApiKey> keys,
     required bool autoSwitchKey,
     required KeysUpdatedCallback onKeysUpdated,
-    void Function(int completed, int total)? onProgress,
+    void Function(int completed, int total, List<SrtSegment> partial)?
+        onBatchCompleted,
   }) async {
     if (segments.isEmpty) return [];
 
-    const int batchSize = 25;
+    const int batchSize = 35; // 25–40 lines per single API request
     final List<SrtSegment> translated = List<SrtSegment>.from(segments);
 
-    for (int start = 0; start < segments.length; start += batchSize) {
-      final end = (start + batchSize).clamp(0, segments.length);
-      final batch = segments.sublist(start, end);
+    // Only translate segments that do NOT already have Khmer text (resume-safe!).
+    final List<int> pendingIndices = [
+      for (int i = 0; i < translated.length; i++)
+        if (translated[i].khmerText.trim().isEmpty &&
+            translated[i].originalText.trim().isNotEmpty)
+          i,
+    ];
 
-      final payload = batch
-          .map(
-            (s) => {
-              'index': s.index,
-              'gender': s.gender.name,
-              'duration_ms': s.durationMs,
-              'text': s.originalText.isNotEmpty ? s.originalText : s.khmerText,
-            },
-          )
-          .toList();
+    if (pendingIndices.isEmpty) {
+      onBatchCompleted?.call(translated.length, translated.length, translated);
+      return translated;
+    }
+
+    int completedSoFar = translated.length - pendingIndices.length;
+
+    for (int offset = 0; offset < pendingIndices.length; offset += batchSize) {
+      final sliceIndices = pendingIndices.sublist(
+        offset,
+        (offset + batchSize).clamp(0, pendingIndices.length),
+      );
+
+      final payload = sliceIndices.map((idx) {
+        final s = translated[idx];
+        return {
+          'index': s.index,
+          'gender': s.gender.name,
+          'duration_ms': s.durationMs,
+          'text': s.originalText,
+        };
+      }).toList();
 
       final prompt = '''
 You are a professional Khmer movie & video dubbing script translator.
@@ -313,18 +331,23 @@ ${jsonEncode(payload)}
         }
       }
 
-      for (int i = start; i < end; i++) {
-        final seg = translated[i];
+      for (final listIdx in sliceIndices) {
+        final seg = translated[listIdx];
         final khmer = khmerByIndex[seg.index];
         if (khmer != null && khmer.isNotEmpty) {
-          translated[i] = seg.copyWith(
+          translated[listIdx] = seg.copyWith(
             khmerText: khmer,
             clearTtsAudioPath: true,
           );
         }
       }
 
-      onProgress?.call(end, segments.length);
+      completedSoFar += sliceIndices.length;
+      onBatchCompleted?.call(
+        completedSoFar,
+        translated.length,
+        List<SrtSegment>.from(translated),
+      );
     }
 
     return translated;

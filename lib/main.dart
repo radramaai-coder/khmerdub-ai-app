@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:provider/provider.dart';
 
 import 'providers/app_state.dart';
@@ -37,7 +38,7 @@ class KhmerDubApp extends StatelessWidget {
         title: 'KhmerDub AI',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.darkTheme,
-        home: const MainShell(),
+        home: const WithForegroundTask(child: MainShell()),
       ),
     );
   }

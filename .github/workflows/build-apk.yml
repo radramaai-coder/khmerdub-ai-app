@@ -58,15 +58,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.0.1)
+      - name: Publish APK to GitHub Release (v1.1.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.0.1 >/dev/null 2>&1; then
-            gh release upload v1.0.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release upload v1.1.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.0.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.0.1 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.0.1: Fixed Gemini WAV ASR (audio/wav), Sherpa-ONNX background Isolate, ultrafast H.265->H.264 export with clear FFmpeg error logs, and Original Resolution Export & Batch Merge."
+            gh release create v1.1.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.1.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.1.0: Fixed Edge TTS 403 with portless WSS + 143 GEC + keep-alive pool, strict two-way SRT scrubbing sync, Android Foreground Service + Wakelock, Gallery saving to Movies/KhmerDubAI, 10x ultrafast FFmpeg + 35-line Gemini batching + Isolates, and 2x auto-retry checkpoint resume with Batch red error badges."
           fi

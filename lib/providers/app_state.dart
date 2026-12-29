@@ -11,13 +11,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_settings.dart';
 import '../models/batch_item.dart';
 import '../models/gemini_key.dart';
+import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
+import '../services/background_task_service.dart';
 import '../services/edge_tts_service.dart';
 import '../services/ffmpeg_service.dart';
+import '../services/gallery_service.dart';
 import '../services/gemini_service.dart';
 import '../services/gender_ai_service.dart';
 import '../services/sherpa_onnx_service.dart';
+
+class PipelineStepException implements Exception {
+  final PipelineStep step;
+  final String message;
+
+  const PipelineStepException(this.step, this.message);
+
+  @override
+  String toString() => message;
+}
 
 class AppState extends ChangeNotifier {
   static const String _prefsProjectsKey = 'khmerdub_projects_v1';
@@ -28,6 +41,8 @@ class AppState extends ChangeNotifier {
   final GenderAiService genderAiService;
   final SherpaOnnxService sherpaOnnxService;
   final EdgeTtsService edgeTtsService;
+  final BackgroundTaskService backgroundTaskService;
+  final GalleryService galleryService;
   final AudioPlayer _segmentAudioPlayer = AudioPlayer();
 
   AppState({
@@ -36,11 +51,16 @@ class AppState extends ChangeNotifier {
     GenderAiService? genderAiService,
     SherpaOnnxService? sherpaOnnxService,
     EdgeTtsService? edgeTtsService,
+    BackgroundTaskService? backgroundTaskService,
+    GalleryService? galleryService,
   })  : ffmpegService = ffmpegService ?? FfmpegService(),
         geminiService = geminiService ?? GeminiService(),
         genderAiService = genderAiService ?? GenderAiService(),
         sherpaOnnxService = sherpaOnnxService ?? SherpaOnnxService(),
-        edgeTtsService = edgeTtsService ?? EdgeTtsService() {
+        edgeTtsService = edgeTtsService ?? EdgeTtsService(),
+        backgroundTaskService =
+            backgroundTaskService ?? BackgroundTaskService(),
+        galleryService = galleryService ?? GalleryService() {
     _segmentAudioPlayer.onPlayerComplete.listen((_) {
       _playingSegmentId = null;
       notifyListeners();
@@ -122,6 +142,17 @@ class AppState extends ChangeNotifier {
       _batchQueue.isNotEmpty &&
       _selectedBatchProjectIds.length == _batchQueue.length;
 
+  /// Returns all failed episodes in the Batch queue with their 1-based episode number.
+  List<({int episodeNumber, BatchQueueItem item})> get failedBatchEpisodes {
+    final result = <({int episodeNumber, BatchQueueItem item})>[];
+    for (int i = 0; i < _batchQueue.length; i++) {
+      if (_batchQueue[i].stage == BatchStage.failed) {
+        result.add((episodeNumber: i + 1, item: _batchQueue[i]));
+      }
+    }
+    return result;
+  }
+
   bool _isMergingVideos = false;
   bool get isMergingVideos => _isMergingVideos;
 
@@ -154,21 +185,8 @@ class AppState extends ChangeNotifier {
   ];
   List<LocalModelStatus> get localModels => List.unmodifiable(_localModels);
 
-  bool get isOfflineAiReady {
-    final sherpa = _localModels.firstWhere(
-      (m) => m.id == 'sherpa_onnx',
-      orElse: () => _localModels.first,
-    );
-    return sherpa.isInstalled || true; // Gender AI + FFmpeg arm64-v8a always ready
-  }
-
-  String get offlineHeaderStatusLabel {
-    final sherpa = _localModels.firstWhere(
-      (m) => m.id == 'sherpa_onnx',
-      orElse: () => _localModels.first,
-    );
-    return sherpa.isInstalled ? 'Offline AI ត្រៀមរួច' : 'Offline AI ត្រៀមរួច';
-  }
+  bool get isOfflineAiReady => true;
+  String get offlineHeaderStatusLabel => 'Offline AI ត្រៀមរួច';
 
   int _ttsCacheBytes = 0;
   int get ttsCacheBytes => _ttsCacheBytes;
@@ -178,6 +196,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> initialize() async {
     if (_initialized) return;
+    await backgroundTaskService.initialize();
     final prefs = await SharedPreferences.getInstance();
 
     final settingsRaw = prefs.getString(_prefsSettingsKey);
@@ -229,7 +248,6 @@ class AppState extends ChangeNotifier {
   // HOME & PROJECT MANAGEMENT
   // ---------------------------------------------------------------------------
 
-  /// Picks a real video from device storage via `file_picker` and opens Editor tab.
   Future<VideoProject?> importSingleVideoFromDevice() async {
     final picked = await FilePicker.pickFile(
       dialogTitle: 'ជ្រើសរើសវីដេអូពីទូរស័ព្ទ',
@@ -278,6 +296,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Persists the player's current timestamp so returning to foreground restores position.
+  void updateActiveProjectVideoPosition(int positionMs) {
+    final proj = activeProject;
+    if (proj == null) return;
+    if ((proj.lastVideoPositionMs - positionMs).abs() < 1500) return;
+    final idx = _projects.indexWhere((p) => p.id == proj.id);
+    if (idx >= 0) {
+      _projects[idx] = proj.copyWith(lastVideoPositionMs: positionMs);
+      unawaited(_persistProjects());
+    }
+  }
+
   Future<void> deleteProject(String projectId) async {
     _projects.removeWhere((p) => p.id == projectId);
     _batchQueue.removeWhere((q) => q.projectId == projectId);
@@ -318,7 +348,7 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // EDITOR WORKFLOW (Step 1: Translate Story | Step 2: Generate Voice | Export)
+  // EDITOR WORKFLOW (Foreground Service + 2x Auto-Retry + Exact Checkpoint Resume)
   // ---------------------------------------------------------------------------
 
   void toggleActiveProjectRemoveOriginalVoice(bool value) {
@@ -328,10 +358,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// Button 1 («១. បកប្រែរឿង»):
-  /// Sequentially runs:
-  /// 1) Transcribe (Sherpa-ONNX Offline OR Gemini 3.1 Flash Lite Online) into 1–3s short phrases
-  /// 2) Gender AI (`[ប្រុស]`/`[ស្រី]`)
-  /// 3) Gemini Translate (`gemini-3.1-flash-lite`) into spoken Khmer
+  /// Runs with Android Foreground Service, 2x Auto-Retry, and strict checkpoint
+  /// resume (never re-runs completed Audio Extract / Transcribe / Gender / Translate).
   Future<void> runEditorTranslateStoryPipeline() async {
     final proj = activeProject;
     if (proj == null) {
@@ -342,16 +370,27 @@ class AppState extends ChangeNotifier {
     _isTranslatingPipeline = true;
     _editorErrorMessage = null;
     _editorProgress = 0.05;
-    _editorStatusText = 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV ពីវីដេអូ...';
+    _editorStatusText = 'ជំហាន ១/៣៖ កំពុងចាប់ផ្តើមបកប្រែរឿង...';
     notifyListeners();
 
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • កំពុងបកប្រែរឿង',
+      text: proj.title,
+    );
+
     try {
-      final updated = await _executeTranslatePipelineForProject(
+      final updated = await _executeTranslatePipelineWithCheckpoints(
         proj,
         onStatus: (progress, status) {
           _editorProgress = progress;
           _editorStatusText = status;
           notifyListeners();
+          unawaited(
+            backgroundTaskService.updateJob(
+              title: 'KhmerDub AI • កំពុងបកប្រែរឿង (${(progress * 100).round()}%)',
+              text: status,
+            ),
+          );
         },
       );
       _replaceProject(updated);
@@ -364,81 +403,219 @@ class AppState extends ChangeNotifier {
       rethrow;
     } finally {
       _isTranslatingPipeline = false;
+      await backgroundTaskService.endJob();
       notifyListeners();
     }
   }
 
-  Future<VideoProject> _executeTranslatePipelineForProject(
-    VideoProject project, {
+  /// Executes Audio Extract -> Transcribe -> Gender AI -> Gemini Translate
+  /// with 2x auto-retry per step and exact checkpoint persistence & resume.
+  Future<VideoProject> _executeTranslatePipelineWithCheckpoints(
+    VideoProject initialProject, {
     required void Function(double progress, String status) onStatus,
+    bool Function()? isCancelled,
   }) async {
-    // Always extract 16kHz mono 16-bit PCM WAV (compatible with Gemini audio/wav,
-    // Sherpa-ONNX, and Gender AI — avoids missing libmp3lame in min-gpl).
-    onStatus(0.10, 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV...');
-    final wav16kPath = await ffmpegService.extractAudioWav16k(
-      project.videoPath,
-      project.id,
-    );
+    var project = initialProject;
 
-    List<SrtSegment> segments;
-    if (_settings.transcribeEngine == TranscribeEngine.sherpaOnnx) {
-      segments = await sherpaOnnxService.transcribeWav16k(
-        wavPath: wav16kPath,
-        onProgress: (p, s) => onStatus(0.12 + (p * 0.32), 'ជំហាន ១/៣៖ $s'),
-      );
+    // ── STEP A: Extract 16kHz Mono PCM WAV (skip if valid checkpoint WAV exists) ──
+    String wav16kPath;
+    if (project.checkpoint.hasValidExtractedWav) {
+      wav16kPath = project.checkpoint.extractedWavPath!;
+      onStatus(0.12, 'ប្រើ WAV Cache ដែលបានស្រង់រួច...');
+    } else {
+      onStatus(0.08, 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV...');
+      try {
+        wav16kPath = await RetryHelper.runWithAutoRetry(
+          (_) => ffmpegService.extractAudioWav16k(project.videoPath, project.id),
+          isCancelled: isCancelled,
+          onRetry: (n, max, _) =>
+              onStatus(0.08, 'ស្រង់សំឡេង WAV សាកល្បងឡើងវិញ ($n/$max)...'),
+        );
+        project = project.copyWith(
+          checkpoint: project.checkpoint.copyWith(
+            extractedWavPath: wav16kPath,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        );
+        _replaceProject(project);
+      } catch (e) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        _replaceProject(
+          project.copyWith(
+            checkpoint: project.checkpoint.copyWith(
+              lastFailedStep: PipelineStep.audioExtract,
+              lastError: msg,
+            ),
+          ),
+        );
+        throw PipelineStepException(PipelineStep.audioExtract, msg);
+      }
+    }
+
+    // ── STEP B: Transcribe (skip if checkpoint transcribeCompleted && segments exist) ──
+    if (project.checkpoint.transcribeCompleted && project.segments.isNotEmpty) {
+      onStatus(0.42, 'រំលង Transcribe (មានទិន្នន័យ Checkpoint ${project.segments.length} ឃ្លា)');
+    } else {
+      try {
+        final List<SrtSegment> segments = await RetryHelper.runWithAutoRetry(
+          (_) async {
+            if (_settings.transcribeEngine == TranscribeEngine.sherpaOnnx) {
+              return sherpaOnnxService.transcribeWav16k(
+                wavPath: wav16kPath,
+                onProgress: (p, s) =>
+                    onStatus(0.12 + (p * 0.30), 'ជំហាន ១/៣៖ $s'),
+              );
+            } else {
+              onStatus(
+                0.22,
+                'ជំហាន ១/៣៖ Gemini AI (${AppSettings.geminiModel}) កំពុងស្រង់ឃ្លាខ្លី ១–៣ វិនាទី...',
+              );
+              return geminiService.transcribeAudio(
+                audioPath: wav16kPath,
+                keys: _settings.geminiKeys,
+                autoSwitchKey: _settings.autoSwitchKey,
+                onKeysUpdated: _handleGeminiKeysUpdated,
+              );
+            }
+          },
+          isCancelled: isCancelled,
+          onRetry: (n, max, _) =>
+              onStatus(0.20, 'Transcribe សាកល្បងឡើងវិញ ($n/$max)...'),
+        );
+
+        if (segments.isEmpty) {
+          throw Exception('រកមិនឃើញសំឡេងនិយាយនៅក្នុងវីដេអូនេះទេ');
+        }
+
+        project = project.copyWith(
+          segments: segments,
+          checkpoint: project.checkpoint.copyWith(
+            transcribeCompleted: true,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        );
+        _replaceProject(project);
+      } catch (e) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        _replaceProject(
+          project.copyWith(
+            checkpoint: project.checkpoint.copyWith(
+              lastFailedStep: PipelineStep.transcribe,
+              lastError: msg,
+            ),
+          ),
+        );
+        throw PipelineStepException(PipelineStep.transcribe, msg);
+      }
+    }
+
+    // ── STEP C: Offline Gender AI in Isolate (skip if already completed) ──
+    if (project.checkpoint.genderCompleted && project.segments.isNotEmpty) {
+      onStatus(0.55, 'រំលង Gender AI (មាន Checkpoint រួចហើយ)');
+    } else {
+      onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI កំពុងវិភាគភេទ [ប្រុស]/[ស្រី]...');
+      try {
+        final gendered = await RetryHelper.runWithAutoRetry(
+          (_) => genderAiService.detectGendersForSegments(
+            wav16kPath: wav16kPath,
+            segments: project.segments,
+          ),
+          isCancelled: isCancelled,
+          onRetry: (n, max, _) =>
+              onStatus(0.48, 'Gender AI សាកល្បងឡើងវិញ ($n/$max)...'),
+        );
+        project = project.copyWith(
+          segments: gendered,
+          checkpoint: project.checkpoint.copyWith(
+            genderCompleted: true,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        );
+        _replaceProject(project);
+      } catch (e) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        _replaceProject(
+          project.copyWith(
+            checkpoint: project.checkpoint.copyWith(
+              lastFailedStep: PipelineStep.genderAi,
+              lastError: msg,
+            ),
+          ),
+        );
+        throw PipelineStepException(PipelineStep.genderAi, msg);
+      }
+    }
+
+    // ── STEP D: Batched Gemini Translate (skip already-translated lines!) ──
+    final hasUntranslated =
+        project.segments.any((s) => s.khmerText.trim().isEmpty);
+    if (project.checkpoint.translateCompleted && !hasUntranslated) {
+      onStatus(0.96, 'រំលងការបកប្រែ (បានបកប្រែរួច ${project.segments.length} ឃ្លា)');
     } else {
       onStatus(
-        0.25,
-        'ជំហាន ១/៣៖ Gemini AI (${AppSettings.geminiModel}) កំពុងស្រង់ឃ្លាខ្លី ១–៣ វិនាទី (WAV)...',
+        0.60,
+        'ជំហាន ៣/៣៖ Gemini (${AppSettings.geminiModel}) កំពុងបកប្រែជាភាសាខ្មែរ...',
       );
-      segments = await geminiService.transcribeAudio(
-        audioPath: wav16kPath,
-        keys: _settings.geminiKeys,
-        autoSwitchKey: _settings.autoSwitchKey,
-        onKeysUpdated: _handleGeminiKeysUpdated,
-      );
-    }
-
-    if (segments.isEmpty) {
-      throw Exception('រកមិនឃើញសំឡេងនិយាយនៅក្នុងវីដេអូនេះទេ');
-    }
-
-    // Step 2: Offline Gender AI ([ប្រុស]/[ស្រី])
-    onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI កំពុងវិភាគភេទ [ប្រុស]/[ស្រី]...');
-    segments = await genderAiService.detectGendersForSegments(
-      wav16kPath: wav16kPath,
-      segments: segments,
-    );
-
-    // Step 3: Gemini Translate (pure Gemini API using gemini-3.1-flash-lite)
-    onStatus(
-      0.62,
-      'ជំហាន ៣/៣៖ Gemini (${AppSettings.geminiModel}) កំពុងបកប្រែជាភាសាខ្មែរ...',
-    );
-    segments = await geminiService.translateSegmentsToKhmer(
-      segments: segments,
-      keys: _settings.geminiKeys,
-      autoSwitchKey: _settings.autoSwitchKey,
-      onKeysUpdated: _handleGeminiKeysUpdated,
-      onProgress: (done, total) {
-        final pct = total > 0 ? done / total : 1.0;
-        onStatus(
-          0.62 + (pct * 0.36),
-          'ជំហាន ៣/៣៖ បកប្រែខ្មែរ $done/$total ឃ្លា...',
+      try {
+        final translated = await RetryHelper.runWithAutoRetry(
+          (_) => geminiService.translateSegmentsToKhmer(
+            segments: project.segments,
+            keys: _settings.geminiKeys,
+            autoSwitchKey: _settings.autoSwitchKey,
+            onKeysUpdated: _handleGeminiKeysUpdated,
+            onBatchCompleted: (done, total, partial) {
+              // Persist partial translated batches immediately so failure resumes mid-script!
+              project = project.copyWith(segments: partial);
+              _replaceProject(project);
+              final pct = total > 0 ? done / total : 1.0;
+              onStatus(
+                0.60 + (pct * 0.38),
+                'ជំហាន ៣/៣៖ បកប្រែខ្មែរ $done/$total ឃ្លា...',
+              );
+            },
+          ),
+          isCancelled: isCancelled,
+          onRetry: (n, max, _) => onStatus(
+            0.65,
+            'Gemini Translate សាកល្បងឡើងវិញ ($n/$max) ពីចំណុចដែលនៅសល់...',
+          ),
         );
-      },
-    );
 
-    return project.copyWith(
-      segments: segments,
-      status: ProjectStatus.pending,
-      progress: 0.5,
-      statusMessage: 'បកប្រែរួច ${segments.length} ឃ្លា',
-    );
+        project = project.copyWith(
+          segments: translated,
+          status: ProjectStatus.pending,
+          progress: 0.5,
+          statusMessage: 'បកប្រែរួច ${translated.length} ឃ្លា',
+          checkpoint: project.checkpoint.copyWith(
+            translateCompleted: true,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        );
+        _replaceProject(project);
+      } catch (e) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        _replaceProject(
+          project.copyWith(
+            checkpoint: project.checkpoint.copyWith(
+              lastFailedStep: PipelineStep.translate,
+              lastError: msg,
+            ),
+          ),
+        );
+        throw PipelineStepException(PipelineStep.translate, msg);
+      }
+    }
+
+    return project;
   }
 
   /// Button 2 («២. បង្កើតសំឡេង»):
-  /// Runs Fast Parallel Edge TTS (4–6 concurrent workers + SHA-256 disk cache).
+  /// Runs Edge TTS keep-alive parallel pool (2–3 concurrent) inside Foreground
+  /// Service, skipping already-synthesized lines (checkpoint resume).
   Future<void> runEditorGenerateVoices() async {
     final proj = activeProject;
     if (proj == null || proj.segments.isEmpty) {
@@ -447,48 +624,113 @@ class AppState extends ChangeNotifier {
     if (_isGeneratingVoices || _isTranslatingPipeline) return;
 
     _isGeneratingVoices = true;
+    _editorErrorMessage = null;
     _editorProgress = 0.05;
     _editorStatusText =
-        'កំពុងបង្កើតសំឡេង Parallel Edge TTS (${_settings.parallelTtsConcurrency} ឃ្លាព្រមគ្នា)...';
+        'កំពុងបង្កើតសំឡេង Edge TTS (${_settings.parallelTtsConcurrency} Keep-Alive)...';
     notifyListeners();
 
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • Parallel Edge TTS',
+      text: 'កំពុងបង្កើតសំឡេង 0/${proj.segments.length} ឃ្លា',
+    );
+
     try {
-      final updatedSegments = await edgeTtsService.synthesizeBatchParallel(
-        segments: proj.segments,
-        maleVoice: _settings.maleVoice,
-        femaleVoice: _settings.femaleVoice,
-        concurrency: _settings.parallelTtsConcurrency,
-        onSegmentDone: (done, total, seg) {
+      final updatedProj = await _executeTtsWithCheckpoints(
+        proj,
+        onProgress: (done, total, seg) {
           _editorProgress = total > 0 ? done / total : 1.0;
-          _editorStatusText = 'បង្កើតសំឡេង Parallel TTS៖ $done/$total ឃ្លា';
-          // Update individual segment live in UI
-          final current = activeProject;
-          if (current != null && current.id == proj.id) {
-            final nextSegs = List<SrtSegment>.from(current.segments);
-            final segIdx = nextSegs.indexWhere((s) => s.id == seg.id);
-            if (segIdx >= 0) {
-              nextSegs[segIdx] = seg;
-              _replaceProject(current.copyWith(segments: nextSegs));
-            }
-          }
+          _editorStatusText = 'Parallel TTS: $done/$total ឃ្លា';
           notifyListeners();
+          unawaited(
+            backgroundTaskService.updateJob(
+              title: 'KhmerDub AI • Parallel TTS',
+              text: 'Parallel TTS: $done/$total ឃ្លា',
+            ),
+          );
         },
       );
 
-      _replaceProject(
-        proj.copyWith(
-          segments: updatedSegments,
-          progress: 0.85,
-          statusMessage: 'បង្កើតសំឡេងរួចរាល់',
-        ),
-      );
+      _replaceProject(updatedProj);
       _editorProgress = 1.0;
       _editorStatusText = 'បង្កើតសំឡេងរួចរាល់ 100%';
       unawaited(refreshTtsCacheSize());
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      _editorErrorMessage = msg;
+      _editorStatusText = 'បង្កើតសំឡេងមានបញ្ហា (អាចចុចសាកល្បងឡើងវិញដើម្បីបន្តពីឃ្លានៅសល់)';
+      rethrow;
     } finally {
       _isGeneratingVoices = false;
+      await backgroundTaskService.endJob();
       notifyListeners();
     }
+  }
+
+  Future<VideoProject> _executeTtsWithCheckpoints(
+    VideoProject initialProject, {
+    bool Function()? isCancelled,
+    void Function(int done, int total, SrtSegment updated)? onProgress,
+  }) async {
+    var project = initialProject;
+    final completedIds = Set<String>.from(project.checkpoint.completedTtsSegmentIds);
+
+    final updatedSegments = await edgeTtsService.synthesizeBatchParallel(
+      segments: project.segments,
+      maleVoice: _settings.maleVoice,
+      femaleVoice: _settings.femaleVoice,
+      concurrency: _settings.parallelTtsConcurrency,
+      isCancelled: isCancelled,
+      onSegmentDone: (done, total, seg) {
+        if (seg.ttsAudioPath != null && seg.ttsAudioPath!.isNotEmpty) {
+          completedIds.add(seg.id);
+        }
+        final nextSegs = List<SrtSegment>.from(project.segments);
+        final segIdx = nextSegs.indexWhere((s) => s.id == seg.id);
+        if (segIdx >= 0) {
+          nextSegs[segIdx] = seg;
+        }
+        project = project.copyWith(
+          segments: nextSegs,
+          checkpoint: project.checkpoint.copyWith(
+            completedTtsSegmentIds: completedIds.toList(),
+          ),
+        );
+        _replaceProject(project);
+        onProgress?.call(done, total, seg);
+      },
+    );
+
+    final failedLines = updatedSegments
+        .where((s) => s.displayText.trim().isNotEmpty && s.errorMessage != null)
+        .toList();
+
+    if (failedLines.isNotEmpty) {
+      final firstErr = failedLines.first.errorMessage ?? 'Edge TTS error';
+      final errSummary =
+          'មាន ${failedLines.length} ឃ្លាបង្កើតសំឡេងមិនបាន (#${failedLines.first.index}): $firstErr';
+      project = project.copyWith(
+        segments: updatedSegments,
+        checkpoint: project.checkpoint.copyWith(
+          completedTtsSegmentIds: completedIds.toList(),
+          lastFailedStep: PipelineStep.tts,
+          lastError: errSummary,
+        ),
+      );
+      _replaceProject(project);
+      throw PipelineStepException(PipelineStep.tts, errSummary);
+    }
+
+    return project.copyWith(
+      segments: updatedSegments,
+      progress: 0.85,
+      statusMessage: 'បង្កើតសំឡេងរួចរាល់',
+      checkpoint: project.checkpoint.copyWith(
+        completedTtsSegmentIds: completedIds.toList(),
+        clearLastFailedStep: true,
+        clearLastError: true,
+      ),
+    );
   }
 
   /// Edits Khmer text of a single SRT segment directly.
@@ -499,7 +741,17 @@ class AppState extends ChangeNotifier {
       if (s.id != segmentId) return s;
       return s.copyWith(khmerText: newText, clearTtsAudioPath: true);
     }).toList();
-    _replaceProject(proj.copyWith(segments: nextSegs));
+    final nextCompletedIds =
+        proj.checkpoint.completedTtsSegmentIds.where((id) => id != segmentId).toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: nextSegs,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
   }
 
   /// Switches a single SRT segment between `[ប្រុស]` and `[ស្រី]`.
@@ -513,7 +765,17 @@ class AppState extends ChangeNotifier {
           : SpeakerGender.male;
       return s.copyWith(gender: nextGender, clearTtsAudioPath: true);
     }).toList();
-    _replaceProject(proj.copyWith(segments: nextSegs));
+    final nextCompletedIds =
+        proj.checkpoint.completedTtsSegmentIds.where((id) => id != segmentId).toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: nextSegs,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
   }
 
   /// Updates the speed slider (1.0x–2.0x) for an individual SRT segment.
@@ -528,7 +790,17 @@ class AppState extends ChangeNotifier {
         clearTtsAudioPath: true,
       );
     }).toList();
-    _replaceProject(proj.copyWith(segments: nextSegs));
+    final nextCompletedIds =
+        proj.checkpoint.completedTtsSegmentIds.where((id) => id != segmentId).toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: nextSegs,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
   }
 
   /// Plays (or synthesizes on-demand via cache & plays) a single SRT segment audio.
@@ -570,7 +842,8 @@ class AppState extends ChangeNotifier {
           isGeneratingTts: false,
           clearError: true,
         );
-        final doneSegs = List<SrtSegment>.from(activeProject?.segments ?? proj.segments);
+        final doneSegs =
+            List<SrtSegment>.from(activeProject?.segments ?? proj.segments);
         if (segIdx < doneSegs.length) {
           doneSegs[segIdx] = seg;
           _replaceProject(
@@ -578,7 +851,8 @@ class AppState extends ChangeNotifier {
           );
         }
       } catch (e) {
-        final errSegs = List<SrtSegment>.from(activeProject?.segments ?? proj.segments);
+        final errSegs =
+            List<SrtSegment>.from(activeProject?.segments ?? proj.segments);
         if (segIdx < errSegs.length) {
           errSegs[segIdx] = seg.copyWith(
             isGeneratingTts: false,
@@ -598,8 +872,8 @@ class AppState extends ChangeNotifier {
     await _segmentAudioPlayer.play(DeviceFileSource(audioPath));
   }
 
-  /// Exports active project in the chosen [ExportFormat] (`1080p H.264`,
-  /// `720p H.264`, `Original Video` with auto H.265→H.264, or `Export SRT`).
+  /// Exports active project, saves immediately to public phone Gallery
+  /// (`Movies/KhmerDubAI/`), and runs inside Foreground Service with 2x auto-retry.
   Future<String> exportActiveProject(ExportFormat format) async {
     final proj = activeProject;
     if (proj == null) {
@@ -612,16 +886,34 @@ class AppState extends ChangeNotifier {
     _editorStatusText = 'កំពុង Export (${format.shortLabel})...';
     notifyListeners();
 
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • Exporting Video',
+      text: 'កំពុង Export ${proj.title} (5%)',
+    );
+
     try {
-      final outPath = await ffmpegService.exportDubbedVideo(
-        project: proj,
-        format: format,
-        removeOriginalVoice: proj.removeOriginalVoice,
-        keepBackgroundMusic: !proj.removeOriginalVoice,
-        alignSpeechSpeedPreservePitch: _settings.alignSpeechSpeedPreservePitch,
-        onProgress: (p, status) {
-          _editorProgress = p;
-          _editorStatusText = status;
+      final outPath = await RetryHelper.runWithAutoRetry(
+        (_) => ffmpegService.exportDubbedVideo(
+          project: proj,
+          format: format,
+          removeOriginalVoice: proj.removeOriginalVoice,
+          keepBackgroundMusic: !proj.removeOriginalVoice,
+          alignSpeechSpeedPreservePitch:
+              _settings.alignSpeechSpeedPreservePitch,
+          onProgress: (p, status) {
+            _editorProgress = p;
+            _editorStatusText = status;
+            notifyListeners();
+            unawaited(
+              backgroundTaskService.updateJob(
+                title: 'KhmerDub AI • Exporting Video: ${(p * 100).round()}%',
+                text: status,
+              ),
+            );
+          },
+        ),
+        onRetry: (n, max, _) {
+          _editorStatusText = 'Export សាកល្បងឡើងវិញ ($n/$max)...';
           notifyListeners();
         },
       );
@@ -633,32 +925,55 @@ class AppState extends ChangeNotifier {
             statusMessage: 'បាន Export SRT',
           ),
         );
-      } else {
-        _replaceProject(
-          proj.copyWith(
-            exportedVideoPath: outPath,
-            status: ProjectStatus.completed,
-            progress: 1.0,
-            statusMessage: 'រួចរាល់ 100%',
-          ),
-        );
+        _editorProgress = 1.0;
+        _editorStatusText = 'Export SRT រួចរាល់៖ ${p.basename(outPath)}';
+        return outPath;
       }
+
+      // Save to public phone Gallery (`Movies/KhmerDubAI/`) + MediaStore scan!
+      _editorStatusText = 'កំពុងរក្សាទុកចូល Gallery (Movies/KhmerDubAI/)...';
+      notifyListeners();
+      final galleryPath = await galleryService.saveVideoToGallery(outPath);
+
+      _replaceProject(
+        proj.copyWith(
+          exportedVideoPath: outPath,
+          status: ProjectStatus.completed,
+          progress: 1.0,
+          statusMessage: 'រួចរាល់ 100%',
+          checkpoint: proj.checkpoint.copyWith(
+            exportCompleted: true,
+            gallerySavedPath: galleryPath,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        ),
+      );
       _editorProgress = 1.0;
-      _editorStatusText = 'Export រួចរាល់៖ ${p.basename(outPath)}';
-      return outPath;
+      _editorStatusText = 'បានរក្សាទុកក្នុង Gallery៖ $galleryPath';
+      return galleryPath;
     } catch (e) {
       final cleanMsg = e.toString().replaceFirst('Exception: ', '');
       _editorErrorMessage = cleanMsg;
       _editorStatusText = 'Export វីដេអូបរាជ័យ';
+      _replaceProject(
+        proj.copyWith(
+          checkpoint: proj.checkpoint.copyWith(
+            lastFailedStep: PipelineStep.exportVideo,
+            lastError: cleanMsg,
+          ),
+        ),
+      );
       rethrow;
     } finally {
       _isExportingVideo = false;
+      await backgroundTaskService.endJob();
       notifyListeners();
     }
   }
 
   // ---------------------------------------------------------------------------
-  // BATCH AUTO-DUB WORKFLOW
+  // BATCH AUTO-DUB WORKFLOW (Checkpoint Resume + Red Error Badges + Retry Failed)
   // ---------------------------------------------------------------------------
 
   Future<int> addVideosToBatchQueue() async {
@@ -673,7 +988,6 @@ class AppState extends ChangeNotifier {
       final path = f.path;
       if (path == null || path.isEmpty) continue;
 
-      // Reuse existing project if same video path already imported, else create new.
       VideoProject? existing;
       for (final pItem in _projects) {
         if (pItem.videoPath == path) {
@@ -711,7 +1025,6 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    // When already in Select mode, tapping the header button acts as Select All / Deselect All!
     if (areAllBatchItemsSelected) {
       _selectedBatchProjectIds.clear();
     } else {
@@ -752,7 +1065,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Returns ONLY videos that are 100% completed (never unfinished videos) for Auto Merge.
+  /// Returns ONLY videos that are 100% completed for Auto Merge.
   List<VideoProject> get completedProjectsForMerge {
     return _projects
         .where(
@@ -765,19 +1078,35 @@ class AppState extends ChangeNotifier {
         .toList();
   }
 
-  /// Starts sequential batch auto-dubbing for queued videos.
-  /// Automatically hides running state (Pause / Cancel All) upon 100% completion.
+  /// Starts sequential batch auto-dubbing for all non-completed videos.
   Future<void> startBatchProcessing() async {
-    if (_isBatchRunning) return;
-    final pendingIndices = <int>[];
+    final indices = <int>[];
     for (int i = 0; i < _batchQueue.length; i++) {
       if (_batchQueue[i].stage != BatchStage.completed) {
-        pendingIndices.add(i);
+        indices.add(i);
       }
     }
-    if (pendingIndices.isEmpty) {
+    if (indices.isEmpty) {
       throw Exception('មិនមានវីដេអូរង់ចាំបកប្រែនៅក្នុងជួរទេ');
     }
+    await _runBatchForIndices(indices);
+  }
+
+  /// 1-tap **"សាកល្បងឡើងវិញ (Retry Failed)"** — resumes ONLY failed episodes
+  /// strictly from their saved checkpoint (never restarting completed steps/lines!).
+  Future<void> retryFailedBatchItems() async {
+    final failedIndices = <int>[];
+    for (int i = 0; i < _batchQueue.length; i++) {
+      if (_batchQueue[i].stage == BatchStage.failed) {
+        failedIndices.add(i);
+      }
+    }
+    if (failedIndices.isEmpty) return;
+    await _runBatchForIndices(failedIndices);
+  }
+
+  Future<void> _runBatchForIndices(List<int> targetIndices) async {
+    if (_isBatchRunning) return;
 
     _isBatchSelectMode = false;
     _selectedBatchProjectIds.clear();
@@ -788,15 +1117,21 @@ class AppState extends ChangeNotifier {
     _batchStatusMessage = 'កំពុងចាប់ផ្តើមបកប្រែជាបាច់...';
     notifyListeners();
 
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • បកប្រែជាបាច់',
+      text: 'កំពុងដំណើរការ ${targetIndices.length} ភាគ...',
+    );
+
     try {
-      final totalTasks = pendingIndices.length;
+      final totalTasks = targetIndices.length;
       for (int taskPos = 0; taskPos < totalTasks; taskPos++) {
         if (_batchCancelRequested) break;
         await _waitIfBatchPaused();
         if (_batchCancelRequested) break;
 
-        final qIndex = pendingIndices[taskPos];
+        final qIndex = targetIndices[taskPos];
         if (qIndex >= _batchQueue.length) continue;
+        final epNum = (qIndex + 1).toString().padLeft(2, '0');
         final projId = _batchQueue[qIndex].projectId;
         var project = findProjectById(projId);
         if (project == null) continue;
@@ -808,14 +1143,23 @@ class AppState extends ChangeNotifier {
               stage: stage,
               progress: itemPct,
               clearError: true,
+              clearFailedStep: true,
             );
           }
           _batchOverallProgress =
               ((taskPos + itemPct) / totalTasks).clamp(0.0, 1.0);
-          _batchStatusMessage =
-              '[${taskPos + 1}/$totalTasks] ${project!.title}: $msg';
+          _batchStatusMessage = 'ភាគ $epNum (${project!.title}): $msg';
           notifyListeners();
+          unawaited(
+            backgroundTaskService.updateJob(
+              title:
+                  'KhmerDub AI • ភាគ $epNum (${(_batchOverallProgress * 100).round()}%)',
+              text: msg,
+            ),
+          );
         }
+
+        PipelineStep currentStep = PipelineStep.audioExtract;
 
         try {
           _replaceProject(
@@ -825,17 +1169,22 @@ class AppState extends ChangeNotifier {
             ),
           );
 
-          // 1-3: Transcribe -> Gender AI -> Gemini Translate
-          updateItem(BatchStage.transcribing, 0.10, 'កំពុងស្រង់អត្ថបទ...');
-          project = await _executeTranslatePipelineForProject(
+          // 1–3: Audio Extract -> Transcribe -> Gender AI -> Gemini Translate (checkpoint-resumed!)
+          updateItem(BatchStage.transcribing, 0.10, 'កំពុងដំណើរការបកប្រែ...');
+          project = await _executeTranslatePipelineWithCheckpoints(
             project,
+            isCancelled: () => _batchCancelRequested,
             onStatus: (p, status) {
-              final stage = p < 0.45
-                  ? BatchStage.transcribing
-                  : (p < 0.60
-                      ? BatchStage.genderDetection
-                      : BatchStage.translating);
-              updateItem(stage, 0.05 + p * 0.45, status);
+              if (p < 0.45) {
+                currentStep = PipelineStep.transcribe;
+                updateItem(BatchStage.transcribing, 0.05 + p * 0.45, status);
+              } else if (p < 0.60) {
+                currentStep = PipelineStep.genderAi;
+                updateItem(BatchStage.genderDetection, 0.05 + p * 0.45, status);
+              } else {
+                currentStep = PipelineStep.translate;
+                updateItem(BatchStage.translating, 0.05 + p * 0.45, status);
+              }
             },
           );
           _replaceProject(project);
@@ -843,56 +1192,83 @@ class AppState extends ChangeNotifier {
           await _waitIfBatchPaused();
           if (_batchCancelRequested) break;
 
-          // 4: Fast Parallel Edge TTS
+          // 4: Edge TTS (skips already-completed SRT lines from checkpoint!)
+          currentStep = PipelineStep.tts;
           updateItem(
             BatchStage.synthesizing,
             0.55,
-            'កំពុងបង្កើតសំឡេង Parallel Edge TTS...',
+            'កំពុងបង្កើតសំឡេង Edge TTS...',
           );
-          final voicedSegments = await edgeTtsService.synthesizeBatchParallel(
-            segments: project.segments,
-            maleVoice: _settings.maleVoice,
-            femaleVoice: _settings.femaleVoice,
-            concurrency: _settings.parallelTtsConcurrency,
+          project = await _executeTtsWithCheckpoints(
+            project,
             isCancelled: () => _batchCancelRequested,
-            onSegmentDone: (done, total, _) {
+            onProgress: (done, total, _) {
               final frac = total > 0 ? done / total : 1.0;
               updateItem(
                 BatchStage.synthesizing,
                 0.55 + frac * 0.25,
-                'Parallel TTS $done/$total ឃ្លា',
+                'Parallel TTS: $done/$total ឃ្លា',
               );
             },
           );
-          project = project.copyWith(segments: voicedSegments);
           _replaceProject(project);
 
           await _waitIfBatchPaused();
           if (_batchCancelRequested) break;
 
-          // 5: Auto Export (if enabled)
+          // 5: Auto Export + Gallery Save (skip if already exported in checkpoint!)
           if (_settings.autoExportBatch) {
-            updateItem(
-              BatchStage.exporting,
-              0.82,
-              'កំពុង Export (${_settings.defaultExportFormat.shortLabel})...',
-            );
-            final exportedPath = await ffmpegService.exportDubbedVideo(
-              project: project,
-              format: _settings.defaultExportFormat,
-              removeOriginalVoice: _settings.removeOriginalVoiceOnExport,
-              keepBackgroundMusic: _settings.backgroundMusicBatch,
-              alignSpeechSpeedPreservePitch:
-                  _settings.alignSpeechSpeedPreservePitch,
-              onProgress: (p, status) {
-                updateItem(BatchStage.exporting, 0.82 + p * 0.17, status);
-              },
-            );
+            currentStep = PipelineStep.exportVideo;
+            String exportedPath;
+            if (project.checkpoint.exportCompleted &&
+                project.exportedVideoPath != null &&
+                File(project.exportedVideoPath!).existsSync()) {
+              exportedPath = project.exportedVideoPath!;
+              updateItem(BatchStage.exporting, 0.95, 'ប្រើឯកសារ Export រួចហើយ...');
+            } else {
+              updateItem(
+                BatchStage.exporting,
+                0.82,
+                'Exporting Video (${_settings.defaultExportFormat.shortLabel})...',
+              );
+              exportedPath = await RetryHelper.runWithAutoRetry(
+                (_) => ffmpegService.exportDubbedVideo(
+                  project: project!,
+                  format: _settings.defaultExportFormat,
+                  removeOriginalVoice: _settings.removeOriginalVoiceOnExport,
+                  keepBackgroundMusic: _settings.backgroundMusicBatch,
+                  alignSpeechSpeedPreservePitch:
+                      _settings.alignSpeechSpeedPreservePitch,
+                  onProgress: (p, status) {
+                    updateItem(
+                      BatchStage.exporting,
+                      0.82 + p * 0.14,
+                      'Exporting Video: ${(p * 100).round()}%',
+                    );
+                  },
+                ),
+                isCancelled: () => _batchCancelRequested,
+                onRetry: (n, max, _) => updateItem(
+                  BatchStage.exporting,
+                  0.84,
+                  'Export សាកល្បងឡើងវិញ ($n/$max)...',
+                ),
+              );
+            }
+
+            final galleryPath =
+                await galleryService.saveVideoToGallery(exportedPath);
             project = project.copyWith(
               exportedVideoPath: exportedPath,
               status: ProjectStatus.completed,
               progress: 1.0,
-              statusMessage: 'រួចរាល់ 100%',
+              statusMessage: 'រួចរាល់ 100% ($galleryPath)',
+              checkpoint: project.checkpoint.copyWith(
+                exportCompleted: true,
+                gallerySavedPath: galleryPath,
+                clearLastFailedStep: true,
+                clearLastError: true,
+              ),
             );
           } else {
             project = project.copyWith(
@@ -905,28 +1281,37 @@ class AppState extends ChangeNotifier {
           _replaceProject(project);
           updateItem(BatchStage.completed, 1.0, 'រួចរាល់ 100%');
         } catch (e) {
+          // Do NOT crash or stop the batch! Mark this episode red & continue to next episode.
+          final failedStep =
+              e is PipelineStepException ? e.step : currentStep;
           final errText = e.toString().replaceFirst('Exception: ', '');
           if (qIndex < _batchQueue.length) {
             _batchQueue[qIndex] = _batchQueue[qIndex].copyWith(
               stage: BatchStage.failed,
+              failedStep: failedStep,
               errorMessage: errText,
             );
           }
           _replaceProject(
             project!.copyWith(
               status: ProjectStatus.failed,
-              statusMessage: errText,
+              statusMessage: 'ភាគ $epNum មានបញ្ហា (${failedStep.shortTag})',
+              checkpoint: project.checkpoint.copyWith(
+                lastFailedStep: failedStep,
+                lastError: errText,
+              ),
             ),
           );
+          notifyListeners();
         }
       }
     } finally {
-      // Automatically hide Running State (Pause / Cancel All) when 100% finished or cancelled!
       _isBatchRunning = false;
       _isBatchPaused = false;
       _batchCancelRequested = false;
       _batchOverallProgress = 0.0;
       _batchStatusMessage = '';
+      await backgroundTaskService.endJob();
       notifyListeners();
     }
   }
@@ -950,7 +1335,8 @@ class AppState extends ChangeNotifier {
     _batchCancelRequested = true;
     _isBatchPaused = false;
     for (int i = 0; i < _batchQueue.length; i++) {
-      if (_batchQueue[i].stage != BatchStage.completed) {
+      if (_batchQueue[i].stage != BatchStage.completed &&
+          _batchQueue[i].stage != BatchStage.failed) {
         _batchQueue[i] = _batchQueue[i].copyWith(
           stage: BatchStage.cancelled,
           progress: 0.0,
@@ -960,7 +1346,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Merges the selected 100%-completed projects into one final video.
+  /// Merges the selected 100%-completed projects and saves result to public Gallery.
   Future<VideoProject> mergeSelectedCompletedVideos(
     List<VideoProject> completedProjects, {
     MergeResolutionMode resolutionMode = MergeResolutionMode.original,
@@ -977,16 +1363,33 @@ class AppState extends ChangeNotifier {
     _mergeProgress = 0.05;
     _mergeStatusText = 'កំពុងរៀបចំបញ្ចូលវីដេអូ (${resolutionMode.title})...';
     notifyListeners();
+
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • Merging Videos',
+      text: 'កំពុងបញ្ចូលវីដេអូ ${validPaths.length} ឯកសារ...',
+    );
+
     try {
-      final mergedPath = await ffmpegService.mergeCompletedVideos(
-        videoPaths: validPaths,
-        resolutionMode: resolutionMode,
-        onProgress: (prog, status) {
-          _mergeProgress = prog;
-          _mergeStatusText = status;
-          notifyListeners();
-        },
+      final mergedPath = await RetryHelper.runWithAutoRetry(
+        (_) => ffmpegService.mergeCompletedVideos(
+          videoPaths: validPaths,
+          resolutionMode: resolutionMode,
+          onProgress: (prog, status) {
+            _mergeProgress = prog;
+            _mergeStatusText = status;
+            notifyListeners();
+            unawaited(
+              backgroundTaskService.updateJob(
+                title:
+                    'KhmerDub AI • Merging (${(prog * 100).round()}%)',
+                text: status,
+              ),
+            );
+          },
+        ),
       );
+
+      final galleryPath = await galleryService.saveVideoToGallery(mergedPath);
       final probe = await ffmpegService.probeVideo(mergedPath);
       final now = DateTime.now();
       final id = 'merged_${now.microsecondsSinceEpoch}';
@@ -1004,7 +1407,11 @@ class AppState extends ChangeNotifier {
         durationMs: probe.durationMs,
         status: ProjectStatus.completed,
         progress: 1.0,
-        statusMessage: 'រួចរាល់ 100% (Merged)',
+        statusMessage: 'រួចរាល់ 100% ($galleryPath)',
+        checkpoint: ProjectCheckpoint(
+          exportCompleted: true,
+          gallerySavedPath: galleryPath,
+        ),
         createdAt: now,
         updatedAt: now,
       );
@@ -1017,6 +1424,7 @@ class AppState extends ChangeNotifier {
       _isMergingVideos = false;
       _mergeProgress = 0.0;
       _mergeStatusText = '';
+      await backgroundTaskService.endJob();
       notifyListeners();
     }
   }
@@ -1043,8 +1451,9 @@ class AppState extends ChangeNotifier {
   }) async {
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isEmpty) return;
-    final cleanLabel =
-        label.trim().isEmpty ? 'Key #${_settings.geminiKeys.length + 1}' : label.trim();
+    final cleanLabel = label.trim().isEmpty
+        ? 'Key #${_settings.geminiKeys.length + 1}'
+        : label.trim();
 
     final newKey = GeminiApiKey(
       id: 'key_${DateTime.now().microsecondsSinceEpoch}',

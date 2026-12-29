@@ -10,17 +10,69 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/srt_segment.dart';
 
-/// High-speed Parallel Microsoft Edge TTS client for Khmer voices
+/// High-reliability Microsoft Edge TTS client for Khmer voices
 /// (`km-KH-PisethNeural` & `km-KH-SreymomNeural`) with:
-/// - **4–6 parallel workers** (configurable, default 5)
-/// - **SHA-256 disk caching** so identical phrases are never re-synthesized
-/// - **Pitch-preserving SSML rate control** (`<prosody rate="+XX%" pitch="+0Hz">`)
+/// - Clean WebSocket URL without invalid `:0` port
+/// - Current Edge `Sec-MS-GEC-Version` (`1-143.0.3650.75`) & exact Windows FILETIME SHA-256 `Sec-MS-GEC`
+/// - Full Edge browser headers (`Origin`, `User-Agent`, `Accept-Encoding`, `Accept-Language`, `Pragma`, `Cache-Control`)
+/// - Persistent keep-alive WebSocket channels reused across multiple phrases per worker
+/// - Smart concurrency (2–3 parallel channels) with backoff retry on HTTP 403/429
+/// - SHA-256 disk caching so identical phrases return instantaneously
 class EdgeTtsService {
-  static const String _trustedClientToken = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
-  static const String _chromiumFullVersion = '130.0.2849.68';
-  static const String _secMsGecVersion = '1-$_chromiumFullVersion';
+  static const String trustedClientToken = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+  static const String chromiumFullVersion = '143.0.3650.75';
+  static const String secMsGecVersion = '1-$chromiumFullVersion';
+  static const String _wsBaseUrl =
+      'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1';
 
-  /// Generates the SHA-256 cache key for a given (voice, speed, text) tuple.
+  /// Builds the exact Edge TTS WebSocket URI with NO invalid `:0` port.
+  static Uri buildWebSocketUri({
+    String? connectionId,
+    DateTime? nowUtc,
+  }) {
+    final connId = connectionId ?? _generateHexId(32);
+    final secMsGec = generateSecMsGec(nowUtc: nowUtc);
+    final base = Uri.parse(_wsBaseUrl);
+    return Uri(
+      scheme: base.scheme,
+      host: base.host,
+      path: base.path,
+      queryParameters: <String, String>{
+        'TrustedClientToken': trustedClientToken,
+        'Sec-MS-GEC': secMsGec,
+        'Sec-MS-GEC-Version': secMsGecVersion,
+        'ConnectionId': connId,
+      },
+    );
+  }
+
+  /// Full Edge-like headers required to avoid HTTP 403 rejection.
+  static Map<String, dynamic> buildRequestHeaders() => <String, dynamic>{
+        'Pragma': 'no-cache',
+        'Cache-Control': 'no-cache',
+        'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+            '(KHTML, like Gecko) Chrome/$chromiumFullVersion Safari/537.36 '
+            'Edg/$chromiumFullVersion',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'en-US,en;q=0.9',
+      };
+
+  /// Computes Microsoft's `Sec-MS-GEC` token using exact integer Windows FILETIME
+  /// rounded down to 5-minute intervals + `TrustedClientToken`, hashed with uppercase SHA-256.
+  static String generateSecMsGec({DateTime? nowUtc}) {
+    const int winEpochOffsetSeconds = 11644473600;
+    final utc = (nowUtc ?? DateTime.now().toUtc());
+    final int unixSeconds = utc.millisecondsSinceEpoch ~/ 1000;
+    int ticksSeconds = unixSeconds + winEpochOffsetSeconds;
+    ticksSeconds -= ticksSeconds % 300; // Round down to nearest 5 minutes
+    final int ticks100ns = ticksSeconds * 10000000;
+    final strToHash = '$ticks100ns$trustedClientToken';
+    return sha256.convert(utf8.encode(strToHash)).toString().toUpperCase();
+  }
+
+  /// Generates the SHA-256 disk cache key for a given `(voice, speed, text)` tuple.
   static String buildCacheKey({
     required String voiceId,
     required double speed,
@@ -39,12 +91,28 @@ class EdgeTtsService {
   }
 
   /// Synthesizes a single phrase to an MP3 file, returning immediately from
-  /// SHA-256 disk cache if previously generated.
+  /// SHA-256 disk cache if previously generated. Retries up to 2 times with
+  /// backoff on 403/429 or transient socket failures.
   Future<String> synthesizePhrase({
     required String text,
     required String voiceOptionId,
     double speed = 1.0,
     int maxRetries = 2,
+  }) {
+    return _synthesizePhraseInternal(
+      text: text,
+      voiceOptionId: voiceOptionId,
+      speed: speed,
+      maxRetries: maxRetries,
+    );
+  }
+
+  Future<String> _synthesizePhraseInternal({
+    required String text,
+    required String voiceOptionId,
+    double speed = 1.0,
+    int maxRetries = 2,
+    _PersistentEdgeChannel? channel,
   }) async {
     final cleanedText = text.trim();
     if (cleanedText.isEmpty) {
@@ -67,87 +135,124 @@ class EdgeTtsService {
     final parsedVoice = _parseVoiceOption(voiceOptionId);
     final rateStr = formatSsmlRate(speed);
 
+    final ownChannel = channel == null;
+    final activeChannel = channel ?? _PersistentEdgeChannel();
+
     Exception? lastError;
-    for (int attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        final audioBytes = await _synthesizeViaEdgeWebSocket(
-          text: cleanedText,
-          voiceName: parsedVoice.voiceName,
-          rate: rateStr,
-          pitch: parsedVoice.pitch,
-        );
-        if (audioBytes.length < 256) {
-          throw Exception('ទទួលបានទិន្នន័យសំឡេងតូចពេកពី Edge TTS');
-        }
-        await cachedFile.writeAsBytes(audioBytes, flush: true);
-        return cachedFile.path;
-      } catch (e) {
-        lastError = Exception(e.toString());
-        if (attempt < maxRetries) {
-          await Future<void>.delayed(Duration(milliseconds: 350 * (attempt + 1)));
+    try {
+      for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          final audioBytes = await activeChannel.synthesize(
+            text: cleanedText,
+            voiceName: parsedVoice.voiceName,
+            rate: rateStr,
+            pitch: parsedVoice.pitch,
+          );
+          if (audioBytes.length < 256) {
+            throw Exception('ទទួលបានទិន្នន័យសំឡេងតូចពេកពី Edge TTS');
+          }
+          await cachedFile.writeAsBytes(audioBytes, flush: true);
+          return cachedFile.path;
+        } catch (e) {
+          lastError = Exception(e.toString());
+          // Reset keep-alive channel on error so next attempt gets fresh Sec-MS-GEC + socket.
+          await activeChannel.reset();
+          if (attempt < maxRetries) {
+            final msg = e.toString();
+            final isRateOrAuth =
+                msg.contains('403') || msg.contains('429') || msg.contains('Handshake');
+            final backoffMs = isRateOrAuth
+                ? 1600 * (attempt + 1)
+                : 1200 * (attempt + 1);
+            await Future<void>.delayed(Duration(milliseconds: backoffMs));
+          }
         }
       }
+      throw lastError ?? Exception('Edge TTS បរាជ័យ');
+    } finally {
+      if (ownChannel) {
+        await activeChannel.close();
+      }
     }
-
-    throw lastError ?? Exception('Edge TTS បរាជ័យ');
   }
 
-  /// Synthesizes all [segments] in parallel using a bounded worker pool
-  /// (`concurrency` clamped to 4–6) with SHA-256 caching.
+  /// Synthesizes all pending [segments] using a persistent keep-alive WebSocket
+  /// worker pool (smart concurrency **2–3 parallel channels**, default 3).
+  ///
+  /// Segments that already have a valid cached/existing `ttsAudioPath` are
+  /// skipped automatically (supports instant checkpoint resume!).
   Future<List<SrtSegment>> synthesizeBatchParallel({
     required List<SrtSegment> segments,
     required String maleVoice,
     required String femaleVoice,
-    int concurrency = 5,
+    int concurrency = 3,
     bool Function()? isCancelled,
     void Function(int completed, int total, SrtSegment updated)? onSegmentDone,
   }) async {
     if (segments.isEmpty) return [];
 
-    final workerCount = concurrency.clamp(4, 6);
+    // Keep smart concurrency in [2, 3] so Microsoft Edge never rate-limits / 403s.
+    final workerCount = concurrency.clamp(2, 3);
     final results = List<SrtSegment>.from(segments);
     int nextIndex = 0;
     int completedCount = 0;
 
     Future<void> runWorker() async {
-      while (true) {
-        if (isCancelled?.call() == true) return;
-        if (nextIndex >= results.length) return;
-        final currentIdx = nextIndex++;
-        final seg = results[currentIdx];
-        final text = seg.displayText.trim();
+      final channel = _PersistentEdgeChannel();
+      try {
+        while (true) {
+          if (isCancelled?.call() == true) return;
+          if (nextIndex >= results.length) return;
+          final currentIdx = nextIndex++;
+          final seg = results[currentIdx];
+          final text = seg.displayText.trim();
 
-        if (text.isEmpty) {
-          completedCount++;
-          onSegmentDone?.call(completedCount, results.length, seg);
-          continue;
-        }
+          // Checkpoint resume: skip already-synthesized lines whose file still exists!
+          if (seg.ttsAudioPath != null &&
+              seg.ttsAudioPath!.isNotEmpty &&
+              File(seg.ttsAudioPath!).existsSync() &&
+              File(seg.ttsAudioPath!).lengthSync() > 512) {
+            completedCount++;
+            onSegmentDone?.call(completedCount, results.length, seg);
+            continue;
+          }
 
-        final voiceId =
-            seg.gender == SpeakerGender.female ? femaleVoice : maleVoice;
-        try {
-          final mp3Path = await synthesizePhrase(
-            text: text,
-            voiceOptionId: voiceId,
-            speed: seg.speed,
-          );
-          final updated = seg.copyWith(
-            ttsAudioPath: mp3Path,
-            isGeneratingTts: false,
-            clearError: true,
-          );
-          results[currentIdx] = updated;
-          completedCount++;
-          onSegmentDone?.call(completedCount, results.length, updated);
-        } catch (e) {
-          final updated = seg.copyWith(
-            isGeneratingTts: false,
-            errorMessage: e.toString().replaceFirst('Exception: ', ''),
-          );
-          results[currentIdx] = updated;
-          completedCount++;
-          onSegmentDone?.call(completedCount, results.length, updated);
+          if (text.isEmpty) {
+            completedCount++;
+            onSegmentDone?.call(completedCount, results.length, seg);
+            continue;
+          }
+
+          final voiceId =
+              seg.gender == SpeakerGender.female ? femaleVoice : maleVoice;
+          try {
+            final mp3Path = await _synthesizePhraseInternal(
+              text: text,
+              voiceOptionId: voiceId,
+              speed: seg.speed,
+              maxRetries: 2,
+              channel: channel,
+            );
+            final updated = seg.copyWith(
+              ttsAudioPath: mp3Path,
+              isGeneratingTts: false,
+              clearError: true,
+            );
+            results[currentIdx] = updated;
+            completedCount++;
+            onSegmentDone?.call(completedCount, results.length, updated);
+          } catch (e) {
+            final updated = seg.copyWith(
+              isGeneratingTts: false,
+              errorMessage: e.toString().replaceFirst('Exception: ', ''),
+            );
+            results[currentIdx] = updated;
+            completedCount++;
+            onSegmentDone?.call(completedCount, results.length, updated);
+          }
         }
+      } finally {
+        await channel.close();
       }
     }
 
@@ -195,140 +300,6 @@ class EdgeTtsService {
     return dir;
   }
 
-  Future<Uint8List> _synthesizeViaEdgeWebSocket({
-    required String text,
-    required String voiceName,
-    required String rate,
-    required String pitch,
-  }) async {
-    final connectionId = _generateHexId(32);
-    final secMsGec = _generateSecMsGec();
-    final wsUrl =
-        'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
-        '?TrustedClientToken=$_trustedClientToken'
-        '&Sec-MS-GEC=$secMsGec'
-        '&Sec-MS-GEC-Version=$_secMsGecVersion'
-        '&ConnectionId=$connectionId';
-
-    final socket = await WebSocket.connect(
-      wsUrl,
-      headers: {
-        'Pragma': 'no-cache',
-        'Cache-Control': 'no-cache',
-        'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/$_chromiumFullVersion Safari/537.36 '
-            'Edg/$_chromiumFullVersion',
-      },
-    ).timeout(const Duration(seconds: 20));
-
-    final audioBuilder = BytesBuilder(copy: false);
-    final completer = Completer<Uint8List>();
-    final requestId = _generateHexId(32);
-    final timestamp = DateTime.now().toUtc().toIso8601String();
-
-    final subscription = socket.listen(
-      (dynamic message) {
-        if (message is String) {
-          if (message.contains('Path:turn.end')) {
-            if (!completer.isCompleted) {
-              completer.complete(audioBuilder.takeBytes());
-            }
-          }
-        } else if (message is List<int>) {
-          final bytes = Uint8List.fromList(message);
-          if (bytes.length < 2) return;
-          final headerLen = (bytes[0] << 8) | bytes[1];
-          final dataStart = 2 + headerLen;
-          if (dataStart < bytes.length) {
-            final headerText = utf8.decode(
-              bytes.sublist(2, dataStart),
-              allowMalformed: true,
-            );
-            if (headerText.contains('Path:audio')) {
-              audioBuilder.add(bytes.sublist(dataStart));
-            }
-          }
-        }
-      },
-      onError: (Object err) {
-        if (!completer.isCompleted) {
-          completer.completeError(err);
-        }
-      },
-      onDone: () {
-        if (!completer.isCompleted) {
-          final data = audioBuilder.takeBytes();
-          if (data.isNotEmpty) {
-            completer.complete(data);
-          } else {
-            completer.completeError(
-              Exception('Edge TTS WebSocket closed before audio arrived'),
-            );
-          }
-        }
-      },
-    );
-
-    try {
-      // 1. Speech config frame
-      final configPayload = jsonEncode({
-        'context': {
-          'synthesis': {
-            'audio': {
-              'metadataoptions': {
-                'sentenceBoundaryEnabled': 'false',
-                'wordBoundaryEnabled': 'false',
-              },
-              'outputFormat': 'audio-24khz-48kbitrate-mono-mp3',
-            },
-          },
-        },
-      });
-      socket.add(
-        'X-Timestamp:$timestamp\r\n'
-        'Content-Type:application/json; charset=utf-8\r\n'
-        'Path:speech.config\r\n\r\n'
-        '$configPayload',
-      );
-
-      // 2. SSML synthesis frame (rate changes preserve pitch by default)
-      final escapedText = _escapeXml(text);
-      final ssml =
-          "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='km-KH'>"
-          "<voice name='$voiceName'>"
-          "<prosody pitch='$pitch' rate='$rate' volume='+0%'>$escapedText</prosody>"
-          '</voice></speak>';
-
-      socket.add(
-        'X-RequestId:$requestId\r\n'
-        'Content-Type:application/ssml+xml\r\n'
-        'X-Timestamp:${timestamp}Z\r\n'
-        'Path:ssml\r\n\r\n'
-        '$ssml',
-      );
-
-      return await completer.future.timeout(const Duration(seconds: 25));
-    } finally {
-      await subscription.cancel();
-      await socket.close();
-    }
-  }
-
-  /// Computes Microsoft's `Sec-MS-GEC` SHA-256 timestamp token required by Edge TTS.
-  static String _generateSecMsGec() {
-    const double winEpochOffsetSeconds = 11644473600.0;
-    double ticks =
-        (DateTime.now().toUtc().millisecondsSinceEpoch / 1000.0) +
-            winEpochOffsetSeconds;
-    // Round down to nearest 5 minutes (300s) and convert to 100-nanosecond intervals.
-    ticks -= ticks % 300;
-    final int ticks100ns = (ticks * 1e7).round();
-    final strToHash = '$ticks100ns$_trustedClientToken';
-    return sha256.convert(utf8.encode(strToHash)).toString().toUpperCase();
-  }
-
   static ({String voiceName, String pitch}) _parseVoiceOption(String optionId) {
     if (optionId.contains('#deep')) {
       return (voiceName: optionId.split('#').first, pitch: '-4Hz');
@@ -352,5 +323,189 @@ class EdgeTtsService {
     final rng = math.Random.secure();
     const chars = '0123456789abcdef';
     return List.generate(length, (_) => chars[rng.nextInt(16)]).join();
+  }
+}
+
+/// Reusable keep-alive WebSocket channel for Edge TTS.
+///
+/// Opens a single TLS WebSocket connection, configures `speech.config` once,
+/// and serves multiple sequential SSML turns over the same connection to reduce
+/// TLS handshake overhead and prevent 403/429 connection throttling.
+class _PersistentEdgeChannel {
+  WebSocket? _socket;
+  StreamSubscription<dynamic>? _subscription;
+  DateTime? _connectedAt;
+  int _turnsOnCurrentSocket = 0;
+
+  Completer<Uint8List>? _activeCompleter;
+  BytesBuilder? _activeAudio;
+
+  Future<void> _ensureConnected() async {
+    final stale = _connectedAt != null &&
+        DateTime.now().difference(_connectedAt!) > const Duration(minutes: 3);
+    final tooManyTurns = _turnsOnCurrentSocket >= 25;
+
+    if (_socket != null &&
+        _socket!.readyState == WebSocket.open &&
+        !stale &&
+        !tooManyTurns) {
+      return;
+    }
+
+    await reset();
+
+    final uri = EdgeTtsService.buildWebSocketUri();
+    final ws = await WebSocket.connect(
+      uri.toString(),
+      headers: EdgeTtsService.buildRequestHeaders(),
+    ).timeout(const Duration(seconds: 20));
+    ws.pingInterval = const Duration(seconds: 20);
+
+    _socket = ws;
+    _connectedAt = DateTime.now();
+    _turnsOnCurrentSocket = 0;
+
+    _subscription = ws.listen(
+      (dynamic message) {
+        final completer = _activeCompleter;
+        if (completer == null || completer.isCompleted) return;
+
+        if (message is String) {
+          if (message.contains('Path:turn.end')) {
+            final bytes = _activeAudio?.takeBytes() ?? Uint8List(0);
+            _activeCompleter = null;
+            _activeAudio = null;
+            completer.complete(bytes);
+          }
+        } else if (message is List<int>) {
+          final bytes = Uint8List.fromList(message);
+          if (bytes.length < 2) return;
+          final headerLen = (bytes[0] << 8) | bytes[1];
+          final dataStart = 2 + headerLen;
+          if (dataStart < bytes.length) {
+            final headerText = utf8.decode(
+              bytes.sublist(2, dataStart),
+              allowMalformed: true,
+            );
+            if (headerText.contains('Path:audio')) {
+              _activeAudio?.add(bytes.sublist(dataStart));
+            }
+          }
+        }
+      },
+      onError: (Object err) {
+        final completer = _activeCompleter;
+        _activeCompleter = null;
+        _activeAudio = null;
+        if (completer != null && !completer.isCompleted) {
+          completer.completeError(err);
+        }
+      },
+      onDone: () {
+        final completer = _activeCompleter;
+        final leftover = _activeAudio?.takeBytes() ?? Uint8List(0);
+        _activeCompleter = null;
+        _activeAudio = null;
+        if (completer != null && !completer.isCompleted) {
+          if (leftover.length > 256) {
+            completer.complete(leftover);
+          } else {
+            completer.completeError(
+              Exception('Edge TTS WebSocket closed before turn.end'),
+            );
+          }
+        }
+      },
+    );
+
+    // Send speech.config once per persistent connection.
+    final timestamp = _formatEdgeTimestamp();
+    final configPayload = jsonEncode({
+      'context': {
+        'synthesis': {
+          'audio': {
+            'metadataoptions': {
+              'sentenceBoundaryEnabled': 'false',
+              'wordBoundaryEnabled': 'false',
+            },
+            'outputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+          },
+        },
+      },
+    });
+    ws.add(
+      'X-Timestamp:$timestamp\r\n'
+      'Content-Type:application/json; charset=utf-8\r\n'
+      'Path:speech.config\r\n\r\n'
+      '$configPayload',
+    );
+  }
+
+  Future<Uint8List> synthesize({
+    required String text,
+    required String voiceName,
+    required String rate,
+    required String pitch,
+  }) async {
+    await _ensureConnected();
+
+    final ws = _socket!;
+    final requestId = EdgeTtsService._generateHexId(32);
+    final timestamp = _formatEdgeTimestamp();
+    final escapedText = EdgeTtsService._escapeXml(text);
+
+    final completer = Completer<Uint8List>();
+    _activeCompleter = completer;
+    _activeAudio = BytesBuilder(copy: false);
+    _turnsOnCurrentSocket++;
+
+    final ssml =
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='km-KH'>"
+        "<voice name='$voiceName'>"
+        "<prosody pitch='$pitch' rate='$rate' volume='+0%'>$escapedText</prosody>"
+        '</voice></speak>';
+
+    ws.add(
+      'X-RequestId:$requestId\r\n'
+      'Content-Type:application/ssml+xml\r\n'
+      'X-Timestamp:$timestamp\r\n'
+      'Path:ssml\r\n\r\n'
+      '$ssml',
+    );
+
+    return completer.future.timeout(
+      const Duration(seconds: 25),
+      onTimeout: () {
+        _activeCompleter = null;
+        _activeAudio = null;
+        throw TimeoutException('Edge TTS timeout');
+      },
+    );
+  }
+
+  Future<void> reset() async {
+    final completer = _activeCompleter;
+    _activeCompleter = null;
+    _activeAudio = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(Exception('Edge TTS channel reset'));
+    }
+    try {
+      await _subscription?.cancel();
+    } catch (_) {}
+    _subscription = null;
+    try {
+      await _socket?.close();
+    } catch (_) {}
+    _socket = null;
+    _connectedAt = null;
+    _turnsOnCurrentSocket = 0;
+  }
+
+  Future<void> close() => reset();
+
+  static String _formatEdgeTimestamp() {
+    // Format matching Edge JS Date.toUTCString() style accepted by Microsoft servers.
+    return DateTime.now().toUtc().toIso8601String();
   }
 }

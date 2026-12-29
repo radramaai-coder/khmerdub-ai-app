@@ -12,43 +12,209 @@ import '../theme/app_theme.dart';
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key});
 
+  /// Computes the active SRT index for [positionMs]:
+  /// - Returns the segment containing [positionMs] (`startMs <= pos <= endMs`).
+  /// - If between two segments, keeps the nearest previous segment highlighted.
+  /// - Returns -1 if [segments] is empty or before the first segment.
+  static int findActiveSegmentIndex(List<SrtSegment> segments, int positionMs) {
+    if (segments.isEmpty) return -1;
+    int nearestPrevious = -1;
+    for (int i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (positionMs >= seg.startMs && positionMs <= seg.endMs) {
+        return i;
+      }
+      if (seg.startMs <= positionMs) {
+        nearestPrevious = i;
+      } else {
+        break;
+      }
+    }
+    return nearestPrevious;
+  }
+
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> {
+class _EditorScreenState extends State<EditorScreen>
+    with WidgetsBindingObserver {
+  static const double _estimatedCardExtent = 172.0;
+
   VideoPlayerController? _videoController;
   String? _loadedVideoPath;
   bool _isMuted = false;
 
+  // Strict Two-Way SRT & Video Scrubbing Sync state
+  final ScrollController _srtScrollController = ScrollController();
+  final Map<String, GlobalKey> _segmentKeys = {};
+  bool _isScrubbing = false;
+  int _scrubPositionMs = 0;
+  int _activeSegmentIndex = -1;
+  int _lastScrolledIndex = -1;
+  int _scrollToken = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      final posMs = _videoController?.value.position.inMilliseconds ?? 0;
+      if (posMs > 0 && mounted) {
+        context.read<AppState>().updateActiveProjectVideoPosition(posMs);
+      }
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
+    _srtScrollController.dispose();
     super.dispose();
+  }
+
+  GlobalKey _keyForSegment(String segmentId) {
+    return _segmentKeys.putIfAbsent(segmentId, () => GlobalKey());
   }
 
   void _syncVideoController(VideoProject? project) {
     final targetPath = project?.videoPath;
     if (targetPath == _loadedVideoPath) return;
 
+    _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
     _videoController = null;
     _loadedVideoPath = targetPath;
+    _activeSegmentIndex = -1;
+    _lastScrolledIndex = -1;
+    _segmentKeys.clear();
 
     if (targetPath != null &&
         targetPath.isNotEmpty &&
         File(targetPath).existsSync()) {
       final controller = VideoPlayerController.file(File(targetPath));
       _videoController = controller;
-      controller.initialize().then((_) {
+      final savedPosMs = project?.lastVideoPositionMs ?? 0;
+      controller.initialize().then((_) async {
         if (!mounted) return;
         final mute = _isMuted || (project?.removeOriginalVoice ?? false);
-        controller.setVolume(mute ? 0.0 : 1.0);
-        setState(() {});
+        await controller.setVolume(mute ? 0.0 : 1.0);
+        if (savedPosMs > 0 && savedPosMs < controller.value.duration.inMilliseconds) {
+          await controller.seekTo(Duration(milliseconds: savedPosMs));
+        }
+        if (mounted) {
+          _updateActiveSegmentForPosition(
+            controller.value.position.inMilliseconds,
+            isScrubbing: false,
+          );
+          setState(() {});
+        }
       }).catchError((_) {});
-      controller.addListener(() {
-        if (mounted) setState(() {});
+      controller.addListener(_onVideoControllerTick);
+    }
+  }
+
+  void _onVideoControllerTick() {
+    if (!mounted || _videoController == null) return;
+    if (!_isScrubbing) {
+      final posMs = _videoController!.value.position.inMilliseconds;
+      _updateActiveSegmentForPosition(posMs, isScrubbing: false);
+      if (posMs > 0) {
+        context.read<AppState>().updateActiveProjectVideoPosition(posMs);
+      }
+    }
+    setState(() {});
+  }
+
+  void _updateActiveSegmentForPosition(
+    int positionMs, {
+    required bool isScrubbing,
+  }) {
+    final project = context.read<AppState>().activeProject;
+    if (project == null || project.segments.isEmpty) return;
+
+    final nextIdx = EditorScreen.findActiveSegmentIndex(
+      project.segments,
+      positionMs,
+    );
+    if (nextIdx != _activeSegmentIndex) {
+      _activeSegmentIndex = nextIdx;
+    }
+    if (nextIdx >= 0 && nextIdx != _lastScrolledIndex) {
+      _scrollToSegment(project.segments, nextIdx, isScrubbing: isScrubbing);
+    }
+  }
+
+  /// Guarded, overshoot-free scroll that locks the active SRT card at alignment 0.35.
+  void _scrollToSegment(
+    List<SrtSegment> segments,
+    int targetIndex, {
+    required bool isScrubbing,
+  }) {
+    if (targetIndex < 0 || targetIndex >= segments.length) return;
+    if (_lastScrolledIndex == targetIndex) return;
+    _lastScrolledIndex = targetIndex;
+    final token = ++_scrollToken;
+
+    final key = _segmentKeys[segments[targetIndex].id];
+    final ctx = key?.currentContext;
+
+    if (ctx != null && ctx.mounted) {
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.35,
+        duration: isScrubbing
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+
+    // Target card is currently outside viewport: jump cleanly to estimated offset
+    // without bouncing/overshooting, then lock exact alignment on next frame.
+    if (_srtScrollController.hasClients) {
+      final maxExtent = _srtScrollController.position.maxScrollExtent;
+      final viewport = _srtScrollController.position.viewportDimension;
+      final rawOffset =
+          (targetIndex * _estimatedCardExtent) - (viewport * 0.35);
+      final clampedOffset = rawOffset.clamp(0.0, maxExtent);
+      _srtScrollController.jumpTo(clampedOffset);
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || token != _scrollToken) return;
+        final builtCtx = _segmentKeys[segments[targetIndex].id]?.currentContext;
+        if (builtCtx != null && builtCtx.mounted) {
+          Scrollable.ensureVisible(
+            builtCtx,
+            alignment: 0.35,
+            duration: Duration.zero,
+          );
+        }
       });
+    }
+  }
+
+  Future<void> _seekToSegment(List<SrtSegment> segments, int index) async {
+    if (index < 0 || index >= segments.length) return;
+    final seg = segments[index];
+    setState(() {
+      _activeSegmentIndex = index;
+      _scrubPositionMs = seg.startMs;
+    });
+    _scrollToSegment(segments, index, isScrubbing: false);
+    if (_videoController != null && _videoController!.value.isInitialized) {
+      await _videoController!.seekTo(Duration(milliseconds: seg.startMs));
+    }
+    if (mounted) {
+      context.read<AppState>().updateActiveProjectVideoPosition(seg.startMs);
     }
   }
 
@@ -96,7 +262,10 @@ class _EditorScreenState extends State<EditorScreen> {
             Expanded(
               child: Text(
                 title,
-                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],
@@ -113,7 +282,8 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
         actions: [
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.primaryStart),
+            style:
+                FilledButton.styleFrom(backgroundColor: AppColors.primaryStart),
             onPressed: () => Navigator.pop(ctx),
             child: const Text('យល់ព្រម'),
           ),
@@ -159,8 +329,8 @@ class _EditorScreenState extends State<EditorScreen> {
               const SizedBox(height: 4),
               Text(
                 project.isHevc
-                    ? 'រកឃើញ H.265 (${project.width}×${project.height}) → បម្លែង H.264 ultrafast ស្វ័យប្រវត្តិ'
-                    : 'ទំហំដើម៖ ${project.width}×${project.height} • ជ្រើសរើសទម្រង់នាំចេញ',
+                    ? 'រកឃើញ H.265 (${project.width}×${project.height}) → បម្លែង H.264 ultrafast ស្វ័យប្រវត្តិ • រក្សាទុកក្នុង Movies/KhmerDubAI/'
+                    : 'ទំហំដើម៖ ${project.width}×${project.height} • រក្សាទុកផ្ទាល់ក្នុង Gallery (Movies/KhmerDubAI/)',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: project.isHevc
@@ -175,13 +345,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   onTap: () async {
                     Navigator.pop(sheetCtx);
                     try {
-                      final outPath =
+                      final savedPath =
                           await context.read<AppState>().exportActiveProject(fmt);
                       if (!mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text('Export រួចរាល់៖ $outPath'),
+                          content: Text('បានរក្សាទុកជោគជ័យ៖ $savedPath'),
                           backgroundColor: AppColors.success,
+                          duration: const Duration(seconds: 5),
                         ),
                       );
                     } catch (e) {
@@ -270,7 +441,7 @@ class _EditorScreenState extends State<EditorScreen> {
       children: [
         // Top Action Bar: «← ត្រឡប់» & «Export Video»
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: const BoxDecoration(
             color: AppColors.cardSurface,
             border: Border(bottom: BorderSide(color: AppColors.border)),
@@ -282,7 +453,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 style: TextButton.styleFrom(
                   foregroundColor: AppColors.textPrimary,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
+                    horizontal: 8,
                     vertical: 6,
                   ),
                 ),
@@ -307,16 +478,17 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
               const SizedBox(width: 8),
               GradientButton(
-                height: 38,
+                height: 36,
                 borderRadius: 10,
                 onPressed: isBusy ? null : () => _openExportModal(project),
                 child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  padding: EdgeInsets.symmetric(horizontal: 11),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.ios_share_rounded, color: Colors.white, size: 16),
-                      SizedBox(width: 6),
+                      Icon(Icons.ios_share_rounded,
+                          color: Colors.white, size: 16),
+                      SizedBox(width: 5),
                       Text(
                         'Export Video',
                         style: TextStyle(
@@ -333,16 +505,17 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ),
 
-        // Scrollable Body: Video Player + 2-Column Grid Buttons + SRT Cards
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        // Pinned Video Player + 2-Column Action Buttons (so scrubbing sync stays visible!)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          child: Column(
             children: [
-              // Video Player Card
               _VideoPlayerCard(
                 controller: _videoController,
                 project: project,
                 isMuted: _isMuted,
+                isScrubbing: _isScrubbing,
+                scrubPositionMs: _scrubPositionMs,
                 onToggleMute: () {
                   setState(() => _isMuted = !_isMuted);
                   final effectiveMute =
@@ -354,9 +527,32 @@ class _EditorScreenState extends State<EditorScreen> {
                   final effectiveMute = _isMuted || val;
                   _videoController?.setVolume(effectiveMute ? 0.0 : 1.0);
                 },
+                onScrubStart: (ms) {
+                  setState(() {
+                    _isScrubbing = true;
+                    _scrubPositionMs = ms;
+                  });
+                },
+                onScrubChanged: (ms) {
+                  setState(() {
+                    _isScrubbing = true;
+                    _scrubPositionMs = ms;
+                  });
+                  _updateActiveSegmentForPosition(ms, isScrubbing: true);
+                  _videoController?.seekTo(Duration(milliseconds: ms));
+                },
+                onScrubEnd: (ms) {
+                  setState(() {
+                    _isScrubbing = false;
+                    _scrubPositionMs = ms;
+                  });
+                  _videoController?.seekTo(Duration(milliseconds: ms));
+                  _updateActiveSegmentForPosition(ms, isScrubbing: false);
+                  state.updateActiveProjectVideoPosition(ms);
+                },
               ),
 
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
 
               // EXACTLY 2 Equal-Width Large Buttons (Grid 2 Columns)
               Row(
@@ -371,11 +567,11 @@ class _EditorScreenState extends State<EditorScreen> {
                       onPressed: isBusy ? null : _runTranslateStory,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: _EditorPrimaryActionButton(
                       title: '២. បង្កើតសំឡេង',
-                      subtitle: 'Fast Parallel Edge TTS',
+                      subtitle: 'Edge TTS Keep-Alive + Cache',
                       icon: Icons.record_voice_over_rounded,
                       isLoading: state.isGeneratingVoices,
                       gradient: const LinearGradient(
@@ -383,26 +579,25 @@ class _EditorScreenState extends State<EditorScreen> {
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                       ),
-                      onPressed:
-                          isBusy || project.segments.isEmpty
-                              ? null
-                              : _runGenerateVoices,
+                      onPressed: isBusy || project.segments.isEmpty
+                          ? null
+                          : _runGenerateVoices,
                     ),
                   ),
                 ],
               ),
 
-              // Compact inline status indicator for 3-step pipeline / TTS / Export
+              // Compact inline status / error indicator
               if (state.editorStatusText.isNotEmpty) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
+                    horizontal: 11,
+                    vertical: 7,
                   ),
                   decoration: BoxDecoration(
                     color: AppColors.cardSurface,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(11),
                     border: Border.all(
                       color: state.editorErrorMessage != null
                           ? AppColors.danger.withValues(alpha: 0.6)
@@ -449,8 +644,10 @@ class _EditorScreenState extends State<EditorScreen> {
                           Expanded(
                             child: Text(
                               state.editorStatusText,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
                                 color: state.editorErrorMessage != null
                                     ? const Color(0xFFFCA5A5)
@@ -481,18 +678,18 @@ class _EditorScreenState extends State<EditorScreen> {
                         ],
                       ),
                       if (state.editorErrorMessage != null) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         SelectableText(
                           state.editorErrorMessage!,
                           style: const TextStyle(
-                            fontSize: 11.5,
-                            height: 1.4,
+                            fontSize: 11,
+                            height: 1.35,
                             color: Color(0xFFFCA5A5),
                           ),
                         ),
                       ],
                       if (isBusy) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 5),
                         ClipRRect(
                           borderRadius: BorderRadius.circular(99),
                           child: LinearProgressIndicator(
@@ -510,7 +707,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ],
 
-              const SizedBox(height: 18),
+              const SizedBox(height: 8),
 
               // SRT List Header
               Row(
@@ -519,7 +716,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   Text(
                     'បញ្ជីអក្សររត់ SRT (${project.segments.length} ឃ្លាខ្លី)',
                     style: const TextStyle(
-                      fontSize: 15,
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: AppColors.textPrimary,
                     ),
@@ -527,97 +724,124 @@ class _EditorScreenState extends State<EditorScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 3,
+                      vertical: 2.5,
                     ),
                     decoration: BoxDecoration(
                       color: AppColors.cardSurface,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: AppColors.border),
                     ),
-                    child: const Text(
-                      '1–3s/ឃ្លា • រក្សា Pitch',
+                    child: Text(
+                      _activeSegmentIndex >= 0
+                          ? 'ឃ្លាសកម្ម #${_activeSegmentIndex + 1}'
+                          : '1–3s/ឃ្លា • រក្សា Pitch',
                       style: TextStyle(
                         fontSize: 11,
-                        color: AppColors.textSecondary,
+                        fontWeight: _activeSegmentIndex >= 0
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: _activeSegmentIndex >= 0
+                            ? const Color(0xFFC4B5FD)
+                            : AppColors.textSecondary,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-
-              if (project.segments.isEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 32,
-                    horizontal: 18,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.cardSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: const Column(
-                    children: [
-                      Icon(
-                        Icons.subtitles_outlined,
-                        size: 40,
-                        color: AppColors.textMuted,
-                      ),
-                      SizedBox(height: 10),
-                      Text(
-                        'មិនទាន់មានបន្ទាត់ SRT នៅឡើយទេ',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        'ចុច «១. បកប្រែរឿង» ខាងលើ ដើម្បីស្រង់សំឡេង វិភាគភេទ [ប្រុស]/[ស្រី] និងបកប្រែជាភាសាខ្មែរ។',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                ...project.segments.map(
-                  (seg) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _SrtSegmentCard(
-                      key: ValueKey(seg.id),
-                      segment: seg,
-                      isPlaying: state.playingSegmentId == seg.id,
-                      onTextChanged: (val) =>
-                          state.updateSegmentKhmerText(seg.id, val),
-                      onToggleGender: () => state.toggleSegmentGender(seg.id),
-                      onSpeedChanged: (val) =>
-                          state.updateSegmentSpeed(seg.id, val),
-                      onPlayTap: () async {
-                        try {
-                          await state.playOrStopSegment(seg.id);
-                        } catch (e) {
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'មិនអាចចាក់សំឡេងឃ្លា #${seg.index} បានទេ៖ $e',
-                              ),
-                              backgroundColor: AppColors.danger,
-                            ),
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ),
             ],
           ),
+        ),
+
+        // Dedicated Scrollable SRT List with Strict Two-Way Sync
+        Expanded(
+          child: project.segments.isEmpty
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 28,
+                      horizontal: 18,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.cardSurface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: const Column(
+                      children: [
+                        Icon(
+                          Icons.subtitles_outlined,
+                          size: 38,
+                          color: AppColors.textMuted,
+                        ),
+                        SizedBox(height: 8),
+                        Text(
+                          'មិនទាន់មានបន្ទាត់ SRT នៅឡើយទេ',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          'ចុច «១. បកប្រែរឿង» ខាងលើ ដើម្បីស្រង់សំឡេង វិភាគភេទ [ប្រុស]/[ស្រី] និងបកប្រែជាភាសាខ្មែរ។',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  controller: _srtScrollController,
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+                  itemCount: project.segments.length,
+                  itemBuilder: (context, idx) {
+                    final seg = project.segments[idx];
+                    final isActive = idx == _activeSegmentIndex;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Container(
+                        key: _keyForSegment(seg.id),
+                        child: _SrtSegmentCard(
+                          key: ValueKey(seg.id),
+                          segment: seg,
+                          isActiveSynced: isActive,
+                          isPlayingAudio: state.playingSegmentId == seg.id,
+                          onCardTap: () =>
+                              _seekToSegment(project.segments, idx),
+                          onTextChanged: (val) =>
+                              state.updateSegmentKhmerText(seg.id, val),
+                          onToggleGender: () =>
+                              state.toggleSegmentGender(seg.id),
+                          onSpeedChanged: (val) =>
+                              state.updateSegmentSpeed(seg.id, val),
+                          onPlayTap: () async {
+                            try {
+                              await state.playOrStopSegment(seg.id);
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'មិនអាចចាក់សំឡេងឃ្លា #${seg.index} បានទេ៖ $e',
+                                  ),
+                                  backgroundColor: AppColors.danger,
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );
@@ -628,15 +852,25 @@ class _VideoPlayerCard extends StatelessWidget {
   final VideoPlayerController? controller;
   final VideoProject project;
   final bool isMuted;
+  final bool isScrubbing;
+  final int scrubPositionMs;
   final VoidCallback onToggleMute;
   final ValueChanged<bool> onRemoveOriginalVoiceChanged;
+  final ValueChanged<int> onScrubStart;
+  final ValueChanged<int> onScrubChanged;
+  final ValueChanged<int> onScrubEnd;
 
   const _VideoPlayerCard({
     required this.controller,
     required this.project,
     required this.isMuted,
+    required this.isScrubbing,
+    required this.scrubPositionMs,
     required this.onToggleMute,
     required this.onRemoveOriginalVoiceChanged,
+    required this.onScrubStart,
+    required this.onScrubChanged,
+    required this.onScrubEnd,
   });
 
   String _formatPos(Duration d) {
@@ -648,97 +882,102 @@ class _VideoPlayerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final initialized = controller != null && controller!.value.isInitialized;
-    final position = initialized ? controller!.value.position : Duration.zero;
     final duration = initialized
         ? controller!.value.duration
         : Duration(milliseconds: project.durationMs);
     final maxMs =
         duration.inMilliseconds > 0 ? duration.inMilliseconds.toDouble() : 1.0;
-    final curMs = position.inMilliseconds.toDouble().clamp(0.0, maxMs);
+
+    final liveMs = initialized ? controller!.value.position.inMilliseconds : 0;
+    final displayMs = isScrubbing ? scrubPositionMs : liveMs;
+    final clampedMs = displayMs.toDouble().clamp(0.0, maxMs);
 
     return Container(
       decoration: BoxDecoration(
         color: AppColors.cardSurface,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border),
       ),
       child: Column(
         children: [
           ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(17)),
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Container(
-                color: Colors.black,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    if (initialized)
-                      Center(
-                        child: AspectRatio(
-                          aspectRatio: controller!.value.aspectRatio,
-                          child: VideoPlayer(controller!),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(15)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 176),
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Container(
+                  color: Colors.black,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      if (initialized)
+                        Center(
+                          child: AspectRatio(
+                            aspectRatio: controller!.value.aspectRatio,
+                            child: VideoPlayer(controller!),
+                          ),
+                        )
+                      else
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.videocam_rounded,
+                              color: AppColors.textMuted,
+                              size: 36,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              project.codecBadge,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
                         ),
-                      )
-                    else
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(
-                            Icons.videocam_rounded,
-                            color: AppColors.textMuted,
-                            size: 40,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            project.codecBadge,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    // Center Play/Pause overlay tap
-                    if (initialized)
-                      GestureDetector(
-                        onTap: () {
-                          if (controller!.value.isPlaying) {
-                            controller!.pause();
-                          } else {
-                            controller!.play();
-                          }
-                        },
-                        child: AnimatedOpacity(
-                          opacity: controller!.value.isPlaying ? 0.0 : 0.9,
-                          duration: const Duration(milliseconds: 180),
-                          child: Container(
-                            width: 54,
-                            height: 54,
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.6),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 34,
+                      if (initialized)
+                        GestureDetector(
+                          onTap: () {
+                            if (controller!.value.isPlaying) {
+                              controller!.pause();
+                            } else {
+                              controller!.play();
+                            }
+                          },
+                          child: AnimatedOpacity(
+                            opacity: controller!.value.isPlaying ? 0.0 : 0.9,
+                            duration: const Duration(milliseconds: 160),
+                            child: Container(
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.play_arrow_rounded,
+                                color: Colors.white,
+                                size: 30,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
 
-          // Player Controls: Play/Pause + Seek bar + Mute
+          // Player Controls: Play/Pause + Live Scrubbing Seek bar + Mute
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+            padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
             child: Row(
               children: [
                 IconButton(
+                  visualDensity: VisualDensity.compact,
                   onPressed: initialized
                       ? () {
                           if (controller!.value.isPlaying) {
@@ -753,36 +992,41 @@ class _VideoPlayerCard extends StatelessWidget {
                         ? Icons.pause_circle_filled_rounded
                         : Icons.play_circle_filled_rounded,
                     color: const Color(0xFFA78BFA),
-                    size: 30,
+                    size: 28,
                   ),
                 ),
                 Text(
-                  _formatPos(position),
+                  _formatPos(Duration(milliseconds: clampedMs.round())),
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     color: AppColors.textSecondary,
                   ),
                 ),
                 Expanded(
                   child: Slider(
-                    value: curMs,
+                    value: clampedMs,
                     min: 0.0,
                     max: maxMs,
+                    onChangeStart: initialized
+                        ? (v) => onScrubStart(v.round())
+                        : null,
                     onChanged: initialized
-                        ? (v) => controller!.seekTo(
-                              Duration(milliseconds: v.round()),
-                            )
+                        ? (v) => onScrubChanged(v.round())
+                        : null,
+                    onChangeEnd: initialized
+                        ? (v) => onScrubEnd(v.round())
                         : null,
                   ),
                 ),
                 Text(
                   _formatPos(duration),
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     color: AppColors.textSecondary,
                   ),
                 ),
                 IconButton(
+                  visualDensity: VisualDensity.compact,
                   tooltip: isMuted ? 'បើកសំឡេង' : 'បិទសំឡេង',
                   onPressed: onToggleMute,
                   icon: Icon(
@@ -792,7 +1036,7 @@ class _VideoPlayerCard extends StatelessWidget {
                     color: isMuted || project.removeOriginalVoice
                         ? AppColors.danger
                         : AppColors.textPrimary,
-                    size: 21,
+                    size: 20,
                   ),
                 ),
               ],
@@ -803,28 +1047,31 @@ class _VideoPlayerCard extends StatelessWidget {
 
           // Toggle Switch: Remove Original Voice
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 10, 6),
+            padding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
             child: Row(
               children: [
                 const Icon(
                   Icons.voice_over_off_rounded,
-                  size: 18,
+                  size: 16,
                   color: AppColors.textSecondary,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 7),
                 const Expanded(
                   child: Text(
                     'បិទសំឡេងដើម (Remove Original Voice)',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textPrimary,
                     ),
                   ),
                 ),
-                Switch(
-                  value: project.removeOriginalVoice,
-                  onChanged: onRemoveOriginalVoiceChanged,
+                Transform.scale(
+                  scale: 0.88,
+                  child: Switch(
+                    value: project.removeOriginalVoice,
+                    onChanged: onRemoveOriginalVoiceChanged,
+                  ),
                 ),
               ],
             ),
@@ -858,16 +1105,16 @@ class _EditorPrimaryActionButton extends StatelessWidget {
     return Opacity(
       opacity: enabled ? 1.0 : 0.45,
       child: Container(
-        height: 76,
+        height: 66,
         decoration: BoxDecoration(
           gradient: gradient,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           boxShadow: enabled
               ? [
                   BoxShadow(
                     color: AppColors.primaryStart.withValues(alpha: 0.28),
-                    blurRadius: 14,
-                    offset: const Offset(0, 6),
+                    blurRadius: 12,
+                    offset: const Offset(0, 5),
                   ),
                 ]
               : null,
@@ -875,10 +1122,10 @@ class _EditorPrimaryActionButton extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(14),
             onTap: onPressed,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -887,15 +1134,15 @@ class _EditorPrimaryActionButton extends StatelessWidget {
                     children: [
                       if (isLoading)
                         const SizedBox(
-                          width: 17,
-                          height: 17,
+                          width: 16,
+                          height: 16,
                           child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
+                            strokeWidth: 2,
                             color: Colors.white,
                           ),
                         )
                       else
-                        Icon(icon, color: Colors.white, size: 19),
+                        Icon(icon, color: Colors.white, size: 18),
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
@@ -903,7 +1150,7 @@ class _EditorPrimaryActionButton extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 14,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w700,
                             color: Colors.white,
                           ),
@@ -911,13 +1158,13 @@ class _EditorPrimaryActionButton extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 10,
                       color: Color(0xFFE2E8F0),
                     ),
                   ),
@@ -933,7 +1180,9 @@ class _EditorPrimaryActionButton extends StatelessWidget {
 
 class _SrtSegmentCard extends StatefulWidget {
   final SrtSegment segment;
-  final bool isPlaying;
+  final bool isActiveSynced;
+  final bool isPlayingAudio;
+  final VoidCallback onCardTap;
   final ValueChanged<String> onTextChanged;
   final VoidCallback onToggleGender;
   final ValueChanged<double> onSpeedChanged;
@@ -942,7 +1191,9 @@ class _SrtSegmentCard extends StatefulWidget {
   const _SrtSegmentCard({
     super.key,
     required this.segment,
-    required this.isPlaying,
+    required this.isActiveSynced,
+    required this.isPlayingAudio,
+    required this.onCardTap,
     required this.onTextChanged,
     required this.onToggleGender,
     required this.onSpeedChanged,
@@ -985,185 +1236,211 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
     final genderColor =
         isFemale ? const Color(0xFFF472B6) : const Color(0xFF60A5FA);
 
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: AppColors.cardSurface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: widget.isPlaying ? AppColors.success : AppColors.border,
-          width: widget.isPlaying ? 1.5 : 1,
+    final borderColor = widget.isActiveSynced
+        ? AppColors.primaryStart // Glowing #7C3AED border for active SRT line
+        : (widget.isPlayingAudio ? AppColors.success : AppColors.border);
+
+    return GestureDetector(
+      onTap: widget.onCardTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: widget.isActiveSynced
+              ? AppColors.primaryStart.withValues(alpha: 0.10)
+              : AppColors.cardSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: borderColor,
+            width: widget.isActiveSynced ? 2.0 : 1.0,
+          ),
+          boxShadow: widget.isActiveSynced
+              ? [
+                  BoxShadow(
+                    color: AppColors.primaryStart.withValues(alpha: 0.42),
+                    blurRadius: 16,
+                    spreadRadius: 0.5,
+                  ),
+                ]
+              : null,
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Top row: #Index + Timecode + Gender toggle + Play button
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  '#${seg.index}  ${seg.compactRange}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              // Clickable Gender Toggle [ប្រុស] / [ស្រី]
-              InkWell(
-                onTap: widget.onToggleGender,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 3.5,
-                  ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Top row: #Index + Timecode + Gender toggle + Play button
+            Row(
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: genderColor.withValues(alpha: 0.16),
+                    color: widget.isActiveSynced
+                        ? AppColors.primaryStart.withValues(alpha: 0.25)
+                        : AppColors.background,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: genderColor.withValues(alpha: 0.5),
+                      color: widget.isActiveSynced
+                          ? AppColors.primaryStart
+                          : AppColors.border,
                     ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        isFemale ? Icons.female_rounded : Icons.male_rounded,
-                        size: 14,
-                        color: genderColor,
+                  child: Text(
+                    '#${seg.index}  ${seg.compactRange}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: widget.isActiveSynced
+                          ? const Color(0xFFE9D5FF)
+                          : AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  onTap: widget.onToggleGender,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: genderColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: genderColor.withValues(alpha: 0.5),
                       ),
-                      const SizedBox(width: 3),
-                      Text(
-                        seg.gender.khmerTag,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isFemale ? Icons.female_rounded : Icons.male_rounded,
+                          size: 14,
                           color: genderColor,
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const Spacer(),
-              // Play Phrase Audio button
-              SizedBox(
-                width: 36,
-                height: 36,
-                child: IconButton.filled(
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    backgroundColor: widget.isPlaying
-                        ? AppColors.success
-                        : AppColors.primaryStart.withValues(alpha: 0.2),
-                    foregroundColor: widget.isPlaying
-                        ? Colors.white
-                        : const Color(0xFFC4B5FD),
-                  ),
-                  onPressed: seg.isGeneratingTts ? null : widget.onPlayTap,
-                  icon: seg.isGeneratingTts
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
+                        const SizedBox(width: 3),
+                        Text(
+                          seg.gender.khmerTag,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: genderColor,
                           ),
-                        )
-                      : Icon(
-                          widget.isPlaying
-                              ? Icons.stop_rounded
-                              : Icons.play_arrow_rounded,
-                          size: 20,
                         ),
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // Direct Editable Khmer Text Box
-          TextField(
-            controller: _controller,
-            maxLines: null,
-            minLines: 1,
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: AppColors.textPrimary,
-            ),
-            decoration: const InputDecoration(
-              hintText: 'វាយ ឬកែអត្ថបទភាសាខ្មែរនៅទីនេះ...',
-              isDense: true,
-            ),
-            onChanged: widget.onTextChanged,
-          ),
-
-          const SizedBox(height: 8),
-
-          // Speed Slider (1.0x – 2.0x)
-          Row(
-            children: [
-              const Icon(
-                Icons.speed_rounded,
-                size: 16,
-                color: AppColors.textSecondary,
-              ),
-              const SizedBox(width: 6),
-              const Text(
-                'ល្បឿន',
-                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-              ),
-              Expanded(
-                child: Slider(
-                  value: seg.speed.clamp(1.0, 2.0),
-                  min: 1.0,
-                  max: 2.0,
-                  divisions: 10,
-                  onChanged: widget.onSpeedChanged,
-                ),
-              ),
-              Container(
-                width: 44,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  borderRadius: BorderRadius.circular(7),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  '${seg.speed.toStringAsFixed(1)}x',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFA78BFA),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-
-          if (seg.errorMessage != null && seg.errorMessage!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                seg.errorMessage!,
-                style: const TextStyle(fontSize: 11, color: AppColors.danger),
-              ),
+                const Spacer(),
+                SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: IconButton.filled(
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      backgroundColor: widget.isPlayingAudio
+                          ? AppColors.success
+                          : AppColors.primaryStart.withValues(alpha: 0.2),
+                      foregroundColor: widget.isPlayingAudio
+                          ? Colors.white
+                          : const Color(0xFFC4B5FD),
+                    ),
+                    onPressed: seg.isGeneratingTts ? null : widget.onPlayTap,
+                    icon: seg.isGeneratingTts
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Icon(
+                            widget.isPlayingAudio
+                                ? Icons.stop_rounded
+                                : Icons.play_arrow_rounded,
+                            size: 19,
+                          ),
+                  ),
+                ),
+              ],
             ),
-        ],
+
+            const SizedBox(height: 8),
+
+            TextField(
+              controller: _controller,
+              maxLines: null,
+              minLines: 1,
+              style: const TextStyle(
+                fontSize: 13.5,
+                height: 1.45,
+                color: AppColors.textPrimary,
+              ),
+              decoration: const InputDecoration(
+                hintText: 'វាយ ឬកែអត្ថបទភាសាខ្មែរនៅទីនេះ...',
+                isDense: true,
+              ),
+              onTap: widget.onCardTap,
+              onChanged: widget.onTextChanged,
+            ),
+
+            const SizedBox(height: 4),
+
+            Row(
+              children: [
+                const Icon(
+                  Icons.speed_rounded,
+                  size: 15,
+                  color: AppColors.textSecondary,
+                ),
+                const SizedBox(width: 5),
+                const Text(
+                  'ល្បឿន',
+                  style:
+                      TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: seg.speed.clamp(1.0, 2.0),
+                    min: 1.0,
+                    max: 2.0,
+                    divisions: 10,
+                    onChanged: widget.onSpeedChanged,
+                  ),
+                ),
+                Container(
+                  width: 42,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    '${seg.speed.toStringAsFixed(1)}x',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFA78BFA),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            if (seg.errorMessage != null && seg.errorMessage!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  seg.errorMessage!,
+                  style: const TextStyle(fontSize: 11, color: AppColors.danger),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

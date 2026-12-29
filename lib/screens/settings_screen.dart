@@ -339,7 +339,7 @@ class SettingsScreen extends StatelessWidget {
         // 3. Khmer Edge TTS Voices
         _SettingsSectionCard(
           icon: Icons.record_voice_over_rounded,
-          title: 'សំឡេង Edge TTS ខ្មែរ (Parallel 5x + Cache)',
+          title: 'សំឡេង Edge TTS ខ្មែរ (Keep-Alive 2–3x + Cache)',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

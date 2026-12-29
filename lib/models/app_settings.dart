@@ -88,7 +88,7 @@ class AppSettings {
     this.defaultExportFormat = ExportFormat.hd1080,
     this.autoExportBatch = true,
     this.backgroundMusicBatch = false,
-    this.parallelTtsConcurrency = 5,
+    this.parallelTtsConcurrency = 3,
   });
 
   AppSettings copyWith({
@@ -118,7 +118,7 @@ class AppSettings {
       autoExportBatch: autoExportBatch ?? this.autoExportBatch,
       backgroundMusicBatch: backgroundMusicBatch ?? this.backgroundMusicBatch,
       parallelTtsConcurrency:
-          (parallelTtsConcurrency ?? this.parallelTtsConcurrency).clamp(4, 6),
+          (parallelTtsConcurrency ?? this.parallelTtsConcurrency).clamp(2, 3),
     );
   }
 
@@ -166,7 +166,7 @@ class AppSettings {
       autoExportBatch: json['autoExportBatch'] as bool? ?? true,
       backgroundMusicBatch: json['backgroundMusicBatch'] as bool? ?? false,
       parallelTtsConcurrency:
-          ((json['parallelTtsConcurrency'] as num?)?.toInt() ?? 5).clamp(4, 6),
+          ((json['parallelTtsConcurrency'] as num?)?.toInt() ?? 3).clamp(2, 3),
     );
   }
 }

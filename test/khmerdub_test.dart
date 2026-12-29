@@ -8,10 +8,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:khmerdub_ai/main.dart';
 import 'package:khmerdub_ai/models/app_settings.dart';
+import 'package:khmerdub_ai/models/batch_item.dart';
 import 'package:khmerdub_ai/models/gemini_key.dart';
+import 'package:khmerdub_ai/models/pipeline_checkpoint.dart';
 import 'package:khmerdub_ai/models/srt_segment.dart';
 import 'package:khmerdub_ai/models/video_project.dart';
 import 'package:khmerdub_ai/providers/app_state.dart';
+import 'package:khmerdub_ai/screens/editor_screen.dart';
 import 'package:khmerdub_ai/services/edge_tts_service.dart';
 import 'package:khmerdub_ai/services/ffmpeg_service.dart';
 import 'package:khmerdub_ai/services/gemini_service.dart';
@@ -64,21 +67,23 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, Ultrafast & Original Resolution Merge', () {
-    test('forces H.265/HEVC to libx264 ultrafast without -vf scaling on Original Resolution', () {
+  group('FfmpegService Codec, 10x Ultrafast & Original Resolution Merge', () {
+    test('forces H.265/HEVC to libx264 ultrafast fastdecode -threads 0 without scaling', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
         isSourceHevc: true,
       );
       expect(args, contains('-c:v libx264'));
       expect(args, contains('-preset ultrafast'));
-      expect(args, contains('-crf 23'));
+      expect(args, contains('-tune fastdecode'));
+      expect(args, contains('-crf 24'));
+      expect(args, contains('-threads 0'));
       expect(args, contains('-pix_fmt yuv420p'));
       expect(args, isNot(contains('-vf')));
       expect(args, isNot(contains('-c:v copy')));
     });
 
-    test('copies H.264 stream directly without resizing on Original Resolution', () {
+    test('copies H.264 stream directly (zero-copy) on Original Resolution', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
         isSourceHevc: false,
@@ -135,6 +140,104 @@ void main() {
         FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
         equals(MergeStrategy.originalTranscodeMatchFirst),
       );
+    });
+  });
+
+  group('EdgeTtsService WebSocket URL, Sec-MS-GEC & Headers (Fix 403)', () {
+    test('builds clean portless wss URL with Sec-MS-GEC-Version 1-143.0.3650.75', () {
+      final uri = EdgeTtsService.buildWebSocketUri(
+        connectionId: 'abcdef0123456789abcdef0123456789',
+        nowUtc: DateTime.utc(2026, 12, 29, 8, 50, 12),
+      );
+      final urlStr = uri.toString();
+      expect(urlStr, startsWith('wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?'));
+      expect(urlStr, isNot(contains(':0')));
+      expect(uri.queryParameters['Sec-MS-GEC-Version'], equals('1-143.0.3650.75'));
+      expect(uri.queryParameters['TrustedClientToken'], equals(EdgeTtsService.trustedClientToken));
+      final gec = uri.queryParameters['Sec-MS-GEC']!;
+      expect(gec.length, equals(64));
+      expect(gec, equals(gec.toUpperCase()));
+    });
+
+    test('includes full Edge-like headers', () {
+      final headers = EdgeTtsService.buildRequestHeaders();
+      expect(headers['Origin'], equals('chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold'));
+      expect(headers['User-Agent'], contains('Edg/143.0.3650.75'));
+      expect(headers['Accept-Encoding'], equals('gzip, deflate, br'));
+      expect(headers['Accept-Language'], equals('en-US,en;q=0.9'));
+      expect(headers['Pragma'], equals('no-cache'));
+      expect(headers['Cache-Control'], equals('no-cache'));
+    });
+
+    test('generates deterministic SHA-256 cache keys & SSML rate', () {
+      final k1 = EdgeTtsService.buildCacheKey(
+        voiceId: 'km-KH-PisethNeural',
+        speed: 1.2,
+        text: 'សួស្តី',
+      );
+      final k2 = EdgeTtsService.buildCacheKey(
+        voiceId: 'km-KH-PisethNeural',
+        speed: 1.2,
+        text: 'សួស្តី',
+      );
+      expect(k1, equals(k2));
+      expect(EdgeTtsService.formatSsmlRate(1.3), equals('+30%'));
+      expect(EdgeTtsService.formatSsmlRate(1.0), equals('+0%'));
+    });
+  });
+
+  group('Two-Way SRT Sync & Smart Retry/Checkpoint Recovery', () {
+    test('findActiveSegmentIndex matches exact range and nearest previous gap', () {
+      const segs = [
+        SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'A', khmerText: 'ក'),
+        SrtSegment(id: '2', index: 2, startMs: 4000, endMs: 6000, originalText: 'B', khmerText: 'ខ'),
+        SrtSegment(id: '3', index: 3, startMs: 7500, endMs: 9000, originalText: 'C', khmerText: 'គ'),
+      ];
+      expect(EditorScreen.findActiveSegmentIndex(segs, 500), equals(-1));
+      expect(EditorScreen.findActiveSegmentIndex(segs, 1500), equals(0));
+      // Gap between segment 0 (ends 2500) and segment 1 (starts 4000) keeps index 0!
+      expect(EditorScreen.findActiveSegmentIndex(segs, 3200), equals(0));
+      expect(EditorScreen.findActiveSegmentIndex(segs, 4000), equals(1));
+      expect(EditorScreen.findActiveSegmentIndex(segs, 12000), equals(2));
+    });
+
+    test('RetryHelper retries up to 2 times and succeeds on 3rd attempt', () async {
+      int attempts = 0;
+      final value = await RetryHelper.runWithAutoRetry<String>(
+        (_) async {
+          attempts++;
+          if (attempts < 3) throw Exception('transient failure $attempts');
+          return 'ok';
+        },
+        maxRetries: 2,
+        initialDelay: const Duration(milliseconds: 5),
+      );
+      expect(value, equals('ok'));
+      expect(attempts, equals(3));
+    });
+
+    test('BatchQueueItem formats Khmer red error badge and checkpoint serializes cleanly', () {
+      const item = BatchQueueItem(
+        projectId: 'p3',
+        stage: BatchStage.failed,
+        failedStep: PipelineStep.tts,
+        errorMessage: '403',
+      );
+      expect(item.failedBadgeLabel(3), equals('ភាគ 03 មានបញ្ហា (TTS)'));
+
+      const cp = ProjectCheckpoint(
+        extractedWavPath: '/tmp/a.wav',
+        transcribeCompleted: true,
+        genderCompleted: true,
+        translateCompleted: false,
+        completedTtsSegmentIds: ['seg_1', 'seg_2'],
+        lastFailedStep: PipelineStep.translate,
+      );
+      final restored = ProjectCheckpoint.fromJson(cp.toJson());
+      expect(restored.extractedWavPath, equals('/tmp/a.wav'));
+      expect(restored.transcribeCompleted, isTrue);
+      expect(restored.completedTtsSegmentIds, equals(['seg_1', 'seg_2']));
+      expect(restored.lastFailedStep, equals(PipelineStep.translate));
     });
   });
 
@@ -197,7 +300,7 @@ void main() {
     });
   });
 
-  group('GenderAiService Acoustic F0 & EdgeTtsService Cache', () {
+  group('GenderAiService Acoustic F0', () {
     test('distinguishes male ~120Hz pitch from female ~220Hz pitch', () {
       const sr = 16000;
       final maleWave = List<double>.generate(
@@ -216,22 +319,6 @@ void main() {
       expect(femaleF0, isNotNull);
       expect(maleF0!, lessThan(165));
       expect(femaleF0!, greaterThan(175));
-    });
-
-    test('EdgeTtsService generates deterministic SHA-256 cache keys & SSML rate', () {
-      final k1 = EdgeTtsService.buildCacheKey(
-        voiceId: 'km-KH-PisethNeural',
-        speed: 1.2,
-        text: 'សួស្តី',
-      );
-      final k2 = EdgeTtsService.buildCacheKey(
-        voiceId: 'km-KH-PisethNeural',
-        speed: 1.2,
-        text: 'សួស្តី',
-      );
-      expect(k1, equals(k2));
-      expect(EdgeTtsService.formatSsmlRate(1.3), equals('+30%'));
-      expect(EdgeTtsService.formatSsmlRate(1.0), equals('+0%'));
     });
   });
 

@@ -1,3 +1,5 @@
+import 'pipeline_checkpoint.dart';
+
 enum BatchStage {
   queued,
   transcribing,
@@ -20,13 +22,13 @@ enum BatchStage {
       case BatchStage.translating:
         return 'កំពុងបកប្រែខ្មែរ (Gemini)...';
       case BatchStage.synthesizing:
-        return 'កំពុងបង្កើតសំឡេង Parallel TTS...';
+        return 'កំពុងបង្កើតសំឡេង Edge TTS...';
       case BatchStage.exporting:
         return 'កំពុង Export H.264...';
       case BatchStage.completed:
         return 'រួចរាល់ 100%';
       case BatchStage.failed:
-        return 'បរាជ័យ';
+        return 'មានបញ្ហា';
       case BatchStage.cancelled:
         return 'បានបោះបង់';
     }
@@ -37,19 +39,30 @@ class BatchQueueItem {
   final String projectId;
   final BatchStage stage;
   final double progress;
+  final PipelineStep? failedStep;
   final String? errorMessage;
 
   const BatchQueueItem({
     required this.projectId,
     this.stage = BatchStage.queued,
     this.progress = 0.0,
+    this.failedStep,
     this.errorMessage,
   });
+
+  /// Formats e.g. `ភាគ 03 មានបញ្ហា (TTS)` for red error badge on queue card.
+  String failedBadgeLabel(int episodeNumber) {
+    final ep = episodeNumber.toString().padLeft(2, '0');
+    final stepTag = failedStep?.shortTag ?? 'Error';
+    return 'ភាគ $ep មានបញ្ហា ($stepTag)';
+  }
 
   BatchQueueItem copyWith({
     String? projectId,
     BatchStage? stage,
     double? progress,
+    PipelineStep? failedStep,
+    bool clearFailedStep = false,
     String? errorMessage,
     bool clearError = false,
   }) {
@@ -57,6 +70,7 @@ class BatchQueueItem {
       projectId: projectId ?? this.projectId,
       stage: stage ?? this.stage,
       progress: progress ?? this.progress,
+      failedStep: clearFailedStep ? null : (failedStep ?? this.failedStep),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }

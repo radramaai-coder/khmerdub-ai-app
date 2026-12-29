@@ -188,18 +188,32 @@ class FfmpegService {
     if (!await wavDir.exists()) {
       await wavDir.create(recursive: true);
     }
-    final outPath = p.join(wavDir.path, 'asr_${cacheHash}_16k.wav');
+    final outPath = p.join(wavDir.path, 'asr_v2_${cacheHash}_16k.wav');
     final outFile = File(outPath);
 
-    // Cache hit: reuse existing extracted 16kHz WAV immediately!
+    // Cache hit: reuse existing extracted speech-enhanced 16kHz WAV immediately!
     if (await outFile.exists() && await outFile.length() > 44) {
       return outPath;
     }
 
-    final cmd =
-        '-y -i ${_quote(videoPath)} -vn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
-    final session = await _executeAsyncWithLogs(cmd);
-    final rc = await session.getReturnCode();
+    // Apply gentle speech-clarity filter (removes sub-75Hz BGM rumble & >7.6kHz hiss,
+    // normalizes quiet voices via dynaudnorm while keeping 75Hz+ F0 intact for Gender AI).
+    final enhancedCmd =
+        '-y -i ${_quote(videoPath)} -vn -af "highpass=f=75,lowpass=f=7600,dynaudnorm=f=150:g=11:p=0.9" '
+        '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
+    var session = await _executeAsyncWithLogs(enhancedCmd);
+    var rc = await session.getReturnCode();
+
+    // Seamless fallback to plain extraction if any exotic input stream rejects the filter.
+    if (!ReturnCode.isSuccess(rc) ||
+        !await outFile.exists() ||
+        await outFile.length() <= 44) {
+      final plainCmd =
+          '-y -i ${_quote(videoPath)} -vn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
+      session = await _executeAsyncWithLogs(plainCmd);
+      rc = await session.getReturnCode();
+    }
+
     if (!ReturnCode.isSuccess(rc) ||
         !await outFile.exists() ||
         await outFile.length() <= 44) {
@@ -289,8 +303,9 @@ class FfmpegService {
 
   /// Builds a dialogue-gated FFmpeg audio filter graph (`[orig]` output pad)
   /// that mutes the original video audio **100% (`volume=0`) ONLY during spoken
-  /// character dialogue segments** (`[startMs, endMs]`), while leaving music,
-  /// ambient sound effects, and singing **100% untouched (`volume=1.0`)**!
+  /// character dialogue segments PLUS a [tailHoldMs] (`1000ms` = 1 full second)
+  /// hold after dialogue ends**, then immediately restores original music,
+  /// ambient sound effects, and singing to **100% (`volume=1.0`)**!
   ///
   /// - Overlapping or near-adjacent windows (`<= mergeGapMs`) are merged into
   ///   clean continuous mute spans so there are no micro-clicks between phrases.
@@ -299,13 +314,15 @@ class FfmpegService {
   ///   expression parser.
   static String buildDialogueGatedAudioFilter(
     List<SrtSegment> segments, {
+    int tailHoldMs = 1000,
     int mergeGapMs = 50,
     int maxWindowsPerFilter = 25,
   }) {
     final validWindows = <(int, int)>[];
     for (final seg in segments) {
       if (seg.endMs > seg.startMs) {
-        validWindows.add((math.max(0, seg.startMs), seg.endMs));
+        final int holdEnd = seg.endMs + (tailHoldMs > 0 ? tailHoldMs : 0);
+        validWindows.add((math.max(0, seg.startMs), holdEnd));
       }
     }
     if (validWindows.isEmpty) {

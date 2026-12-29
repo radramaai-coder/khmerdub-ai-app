@@ -96,6 +96,32 @@ enum ExportFormat {
 }
 
 class VideoProject {
+  static final RegExp _naturalTokenRegex = RegExp(r'\d+|\D+');
+
+  /// Natural A–Z alphanumeric comparator so episode filenames sort cleanly:
+  /// `EP001`..`EP100`, `EP01`..`EP10`, `01`..`10`, `1`..`10` (instead of `10` before `2`).
+  static int compareNaturalAz(String a, String b) {
+    final tokensA = _naturalTokenRegex.allMatches(a).map((m) => m.group(0)!).toList();
+    final tokensB = _naturalTokenRegex.allMatches(b).map((m) => m.group(0)!).toList();
+    final minLen = tokensA.length < tokensB.length ? tokensA.length : tokensB.length;
+
+    for (int i = 0; i < minLen; i++) {
+      final ta = tokensA[i];
+      final tb = tokensB[i];
+      final numA = BigInt.tryParse(ta);
+      final numB = BigInt.tryParse(tb);
+      if (numA != null && numB != null) {
+        final cmp = numA.compareTo(numB);
+        if (cmp != 0) return cmp;
+        if (ta.length != tb.length) return ta.length.compareTo(tb.length);
+      } else {
+        final cmp = ta.toLowerCase().compareTo(tb.toLowerCase());
+        if (cmp != 0) return cmp;
+      }
+    }
+    return tokensA.length.compareTo(tokensB.length);
+  }
+
   final String id;
   final String title;
   final String videoPath;
@@ -111,6 +137,7 @@ class VideoProject {
   final String? statusMessage;
   final List<SrtSegment> segments;
   final bool removeOriginalVoice;
+  final bool isBatchOnly;
   final ProjectCheckpoint checkpoint;
   final int lastVideoPositionMs;
   final DateTime createdAt;
@@ -132,6 +159,7 @@ class VideoProject {
     this.statusMessage,
     this.segments = const [],
     this.removeOriginalVoice = true,
+    this.isBatchOnly = false,
     this.checkpoint = const ProjectCheckpoint(),
     this.lastVideoPositionMs = 0,
     required this.createdAt,
@@ -210,6 +238,7 @@ class VideoProject {
     bool clearStatusMessage = false,
     List<SrtSegment>? segments,
     bool? removeOriginalVoice,
+    bool? isBatchOnly,
     ProjectCheckpoint? checkpoint,
     int? lastVideoPositionMs,
     DateTime? createdAt,
@@ -232,6 +261,7 @@ class VideoProject {
           clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
       segments: segments ?? this.segments,
       removeOriginalVoice: removeOriginalVoice ?? this.removeOriginalVoice,
+      isBatchOnly: isBatchOnly ?? this.isBatchOnly,
       checkpoint: checkpoint ?? this.checkpoint,
       lastVideoPositionMs: lastVideoPositionMs ?? this.lastVideoPositionMs,
       createdAt: createdAt ?? this.createdAt,
@@ -255,6 +285,7 @@ class VideoProject {
         'statusMessage': statusMessage,
         'segments': segments.map((s) => s.toJson()).toList(),
         'removeOriginalVoice': removeOriginalVoice,
+        'isBatchOnly': isBatchOnly,
         'checkpoint': checkpoint.toJson(),
         'lastVideoPositionMs': lastVideoPositionMs,
         'createdAt': createdAt.toIso8601String(),
@@ -287,6 +318,7 @@ class VideoProject {
           .map((e) => SrtSegment.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
       removeOriginalVoice: json['removeOriginalVoice'] as bool? ?? true,
+      isBatchOnly: json['isBatchOnly'] as bool? ?? false,
       checkpoint: rawCheckpoint is Map
           ? ProjectCheckpoint.fromJson(Map<String, dynamic>.from(rawCheckpoint))
           : const ProjectCheckpoint(),

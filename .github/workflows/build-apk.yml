@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.4.0)
+      - name: Publish APK to GitHub Release (v1.5.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.4.0 >/dev/null 2>&1; then
-            gh release upload v1.4.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.5.0 >/dev/null 2>&1; then
+            gh release upload v1.5.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.4.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.4.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.4.0: Fixed incomplete translation with 20-line batches + automatic missing-line catch-up passes + hallucination repetition filter, added 2-pass auto-refresh recovery before marking Edge TTS failed, added Refresh buttons on both Editor main buttons, failed/cancelled Batch cards, and failed SRT lines, plus full non-clipped Cancel All (បោះបង់ទាំងអស់) controls."
+            gh release create v1.5.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.5.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.5.0: Added Natural A-Z sorting (EP001-EP100, EP01-EP10, 01-10) for Batch Queue & Merge, kept Batch-only episodes out of Home Recent Projects until merged, added +1.0s post-dialogue hold before original audio returns to 100%, and upgraded Sherpa-ONNX offline transcription to SenseVoice-Small HD + Adaptive Speech VAD + speech-clarity WAV pre-filtering."
           fi

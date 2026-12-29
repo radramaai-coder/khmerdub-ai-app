@@ -35,10 +35,9 @@ class EditorScreen extends StatefulWidget {
     return nearestPrevious;
   }
 
-  /// Strict spoken-dialogue hit check for real-time audio gating & dub preview:
+  /// Strict spoken-dialogue hit check for triggering Edge TTS dub clips:
   /// Returns the index ONLY when [positionMs] is strictly inside a spoken
-  /// segment (`startMs <= positionMs <= endMs`), and `-1` during music,
-  /// ambient SFX, or singing gaps so original audio stays 100% intact.
+  /// segment (`startMs <= positionMs <= endMs`).
   static int findSpokenSegmentIndex(List<SrtSegment> segments, int positionMs) {
     for (int i = 0; i < segments.length; i++) {
       final seg = segments[i];
@@ -48,6 +47,25 @@ class EditorScreen extends StatefulWidget {
       if (seg.startMs > positionMs) break;
     }
     return -1;
+  }
+
+  /// Returns true when original video audio should stay muted 100% under
+  /// Remove Original Voice mode: strictly during spoken dialogue PLUS a
+  /// [tailHoldMs] (default `1000ms` = 1 full second) hold after speech ends
+  /// before original music/ambient/singing returns to 100%.
+  static bool isOriginalAudioMutedAt(
+    List<SrtSegment> segments,
+    int positionMs, {
+    int tailHoldMs = 1000,
+  }) {
+    for (final seg in segments) {
+      if (seg.endMs <= seg.startMs) continue;
+      if (positionMs >= seg.startMs && positionMs <= seg.endMs + tailHoldMs) {
+        return true;
+      }
+      if (seg.startMs > positionMs) break;
+    }
+    return false;
   }
 
   @override
@@ -185,7 +203,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   /// Synchronizes real-time Khmer Edge TTS playback AND dialogue-gated 100%
-  /// original voice muting during video playback (before exporting!).
+  /// original voice muting (+1s tail hold after speech ends) before exporting!
   void _syncLiveDubPreviewAudio(int posMs, {required bool isPlaying}) {
     final project = context.read<AppState>().activeProject;
     if (project == null) return;
@@ -205,24 +223,29 @@ class _EditorScreenState extends State<EditorScreen>
       project.segments,
       posMs,
     );
-    _isInSpokenDialogue = spokenIdx >= 0;
+    final isGatedMutedWindow = EditorScreen.isOriginalAudioMutedAt(
+      project.segments,
+      posMs,
+      tailHoldMs: 1000,
+    );
+    _isInSpokenDialogue = isGatedMutedWindow;
 
     final hasAnyDub = project.segments.any(
       (s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
     );
 
     // 1. Exact Dialogue-Gated Original Video Volume:
-    //    - Inside spoken dialogue when Remove Voice is ON -> 0% (100% muted!)
-    //    - Outside spoken dialogue (music / ambient SFX / singing) -> 100% original!
+    //    - Inside spoken dialogue + 1.0s tail hold when Remove Voice is ON -> 0% (100% muted!)
+    //    - After 1.0s post-speech gap (music / ambient SFX / singing) -> 100% original!
     final double targetVideoVol;
     if (_isMuted) {
       targetVideoVol = 0.0;
-    } else if (project.removeOriginalVoice && spokenIdx >= 0) {
+    } else if (project.removeOriginalVoice && isGatedMutedWindow) {
       targetVideoVol = 0.0;
     } else if (_previewDubEnabled &&
         hasAnyDub &&
         !project.removeOriginalVoice &&
-        spokenIdx >= 0) {
+        isGatedMutedWindow) {
       targetVideoVol = 0.28;
     } else {
       targetVideoVol = 1.0;
@@ -810,7 +833,7 @@ class _EditorScreenState extends State<EditorScreen>
                                   ),
                                 ),
                                 Text(
-                                  'បាត់សំឡេងដើម 100% តែពេលតួអង្គនិយាយ • ភ្លេង/បរិយាកាស/ច្រៀងនៅ 100%',
+                                  'បាត់សំឡេងដើម 100% ពេលនិយាយ (+1s ក្រោយចប់ឃ្លា) • ភ្លេង/ច្រៀងនៅ 100%',
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: AppColors.textSecondary,

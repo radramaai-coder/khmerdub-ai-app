@@ -76,6 +76,12 @@ class AppState extends ChangeNotifier {
   List<VideoProject> _projects = [];
   List<VideoProject> get projects => List.unmodifiable(_projects);
 
+  /// Projects shown on the Home "គម្រោងថ្មីៗ (Recent Projects)" tab:
+  /// includes single-imported videos and final merged videos, excluding
+  /// individual Batch-only episodes until they are merged.
+  List<VideoProject> get homeRecentProjects =>
+      List.unmodifiable(_projects.where((p) => !p.isBatchOnly));
+
   String? _activeProjectId;
   VideoProject? get activeProject {
     if (_activeProjectId == null) {
@@ -269,7 +275,10 @@ class AppState extends ChangeNotifier {
     return project;
   }
 
-  Future<VideoProject> _createProjectFromVideoPath(String path) async {
+  Future<VideoProject> _createProjectFromVideoPath(
+    String path, {
+    bool isBatchOnly = false,
+  }) async {
     final now = DateTime.now();
     final id = 'proj_${now.microsecondsSinceEpoch}';
     final fileName = p.basename(path);
@@ -288,6 +297,7 @@ class AppState extends ChangeNotifier {
       durationMs: probe.durationMs,
       status: ProjectStatus.pending,
       removeOriginalVoice: _settings.removeOriginalVoiceOnExport,
+      isBatchOnly: isBatchOnly,
       createdAt: now,
       updatedAt: now,
     );
@@ -323,10 +333,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> clearAllProjects() async {
-    _projects.clear();
-    _batchQueue.clear();
-    _selectedBatchProjectIds.clear();
-    _activeProjectId = null;
+    final removedIds =
+        _projects.where((p) => !p.isBatchOnly).map((p) => p.id).toSet();
+    _projects.removeWhere((p) => !p.isBatchOnly);
+    if (_activeProjectId != null && removedIds.contains(_activeProjectId)) {
+      _activeProjectId = _projects.isNotEmpty ? _projects.first.id : null;
+    }
     notifyListeners();
     await _persistProjects();
   }
@@ -1246,8 +1258,17 @@ class AppState extends ChangeNotifier {
     );
     if (files.isEmpty) return 0;
 
+    // Sort picked files naturally A–Z (EP001-EP100, EP01-EP10, 01-10) before adding.
+    final sortedFiles = List.of(files)
+      ..sort(
+        (a, b) => VideoProject.compareNaturalAz(
+          p.basename(a.path ?? a.name),
+          p.basename(b.path ?? b.name),
+        ),
+      );
+
     int added = 0;
-    for (final f in files) {
+    for (final f in sortedFiles) {
       final path = f.path;
       if (path == null || path.isEmpty) continue;
 
@@ -1258,7 +1279,8 @@ class AppState extends ChangeNotifier {
           break;
         }
       }
-      final project = existing ?? await _createProjectFromVideoPath(path);
+      final project = existing ??
+          await _createProjectFromVideoPath(path, isBatchOnly: true);
       if (existing == null) {
         _projects.insert(0, project);
       }
@@ -1277,9 +1299,20 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    // Keep the entire Batch queue sorted A–Z (EP001..EP100, EP01..EP10, 01..10).
+    _sortBatchQueueNaturalAz();
+
     notifyListeners();
     await _persistProjects();
     return added;
+  }
+
+  void _sortBatchQueueNaturalAz() {
+    _batchQueue.sort((a, b) {
+      final titleA = findProjectById(a.projectId)?.title ?? a.projectId;
+      final titleB = findProjectById(b.projectId)?.title ?? b.projectId;
+      return VideoProject.compareNaturalAz(titleA, titleB);
+    });
   }
 
   void toggleBatchSelectMode() {
@@ -1328,9 +1361,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Returns ONLY videos that are 100% completed for Auto Merge.
+  /// Returns ONLY videos that are 100% completed for Auto Merge,
+  /// sorted in strict Natural A–Z order (EP001–EP100, EP01–EP10, 01–10).
   List<VideoProject> get completedProjectsForMerge {
-    return _projects
+    final completed = _projects
         .where(
           (p) =>
               p.status == ProjectStatus.completed &&
@@ -1339,6 +1373,8 @@ class AppState extends ChangeNotifier {
               p.exportedVideoPath!.isNotEmpty,
         )
         .toList();
+    completed.sort((a, b) => VideoProject.compareNaturalAz(a.title, b.title));
+    return completed;
   }
 
   /// Starts sequential batch auto-dubbing for all non-completed videos.
@@ -1650,12 +1686,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Merges the selected 100%-completed projects and saves result to public Gallery.
+  /// Merges the selected 100%-completed projects in strict Natural A–Z order
+  /// (EP001–EP100, EP01–EP10, 01–10), saves to public Gallery, and adds the
+  /// merged video to Home Recent Projects.
   Future<VideoProject> mergeSelectedCompletedVideos(
     List<VideoProject> completedProjects, {
     MergeResolutionMode resolutionMode = MergeResolutionMode.original,
   }) async {
-    final validPaths = completedProjects
+    final ordered = List<VideoProject>.from(completedProjects)
+      ..sort((a, b) => VideoProject.compareNaturalAz(a.title, b.title));
+    final validPaths = ordered
         .where((p) => p.isCompleted && p.exportedVideoPath != null)
         .map((p) => p.exportedVideoPath!)
         .toList();
@@ -1712,6 +1752,7 @@ class AppState extends ChangeNotifier {
         status: ProjectStatus.completed,
         progress: 1.0,
         statusMessage: 'រួចរាល់ 100% ($galleryPath)',
+        isBatchOnly: false, // Merged video appears in Home Recent Projects!
         checkpoint: ProjectCheckpoint(
           exportCompleted: true,
           gallerySavedPath: galleryPath,
@@ -1793,16 +1834,21 @@ class AppState extends ChangeNotifier {
     final sherpaInfo = await sherpaOnnxService.inspectModel();
     final genderInfo = await genderAiService.inspectModel();
 
+    final sherpaDesc = !sherpaInfo.isInstalled
+        ? 'SenseVoice-Small HD (zh/en/ja/ko/yue) • ស្រង់សំឡេង Offline ច្បាស់បំផុតលើ arm64-v8a'
+        : sherpaInfo.isHighPrecisionSenseVoice
+            ? 'SenseVoice HD (ច្បាស់បំផុត + Adaptive VAD + លុប BGM) • ត្រៀមរួច Offline'
+            : 'កំពុងប្រើ ${sherpaInfo.detectedType} (ចាស់) • ណែនាំ Upgrade ទៅ SenseVoice HD ដើម្បីស្រង់សំឡេងច្បាស់ជាង 5x';
+
     _localModels = [
       LocalModelStatus(
         id: 'sherpa_onnx',
         name: 'Sherpa-ONNX ASR (Offline)',
-        description: sherpaInfo.isInstalled
-            ? 'ប្រភេទម៉ូដែល៖ ${sherpaInfo.detectedType} • ដំណើរការ Offline លើ arm64-v8a'
-            : 'ម៉ូដែលស្រង់សំឡេង Offline លើ arm64-v8a (Whisper INT8 / SenseVoice)',
+        description: sherpaDesc,
         isInstalled: sherpaInfo.isInstalled,
         sizeBytes: sherpaInfo.sizeBytes,
         localPath: sherpaInfo.modelDir,
+        builtInFallbackReady: sherpaInfo.isHighPrecisionSenseVoice,
       ),
       LocalModelStatus(
         id: 'gender_ai',
@@ -1825,7 +1871,7 @@ class AppState extends ChangeNotifier {
       (m) => m.copyWith(isDownloading: true, downloadProgress: 0.02),
     );
     try {
-      await sherpaOnnxService.downloadDefaultWhisperModel(
+      await sherpaOnnxService.downloadDefaultHighPrecisionModel(
         onProgress: (progress, _) {
           _updateLocalModel(
             'sherpa_onnx',

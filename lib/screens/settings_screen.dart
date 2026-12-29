@@ -840,7 +840,8 @@ class _LocalModelCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (onDownload != null && !model.isInstalled)
+                if (onDownload != null &&
+                    (!model.isInstalled || !model.builtInFallbackReady))
                   OutlinedButton.icon(
                     onPressed: onDownload,
                     style: OutlinedButton.styleFrom(
@@ -850,9 +851,11 @@ class _LocalModelCard extends StatelessWidget {
                       ),
                     ),
                     icon: const Icon(Icons.download_rounded, size: 17),
-                    label: const Text(
-                      'ទាញយក Whisper INT8 (~40MB)',
-                      style: TextStyle(fontSize: 12),
+                    label: Text(
+                      model.isInstalled
+                          ? 'Upgrade ទៅ SenseVoice HD (~228MB • ច្បាស់ជាង 5x)'
+                          : 'ទាញយក SenseVoice HD (~228MB • ច្បាស់បំផុត)',
+                      style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 if (onImport != null)

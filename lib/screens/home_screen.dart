@@ -38,7 +38,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _confirmClearAll() async {
     final state = context.read<AppState>();
-    if (state.projects.isEmpty) return;
+    if (state.homeRecentProjects.isEmpty) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -74,7 +74,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    final projects = state.projects;
+    final projects = state.homeRecentProjects;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),

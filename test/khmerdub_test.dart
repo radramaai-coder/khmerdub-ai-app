@@ -19,6 +19,7 @@ import 'package:khmerdub_ai/services/edge_tts_service.dart';
 import 'package:khmerdub_ai/services/ffmpeg_service.dart';
 import 'package:khmerdub_ai/services/gemini_service.dart';
 import 'package:khmerdub_ai/services/gender_ai_service.dart';
+import 'package:khmerdub_ai/services/sherpa_onnx_service.dart';
 import 'package:khmerdub_ai/services/srt_segmenter.dart';
 
 void main() {
@@ -108,28 +109,29 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, Dialogue-Gated 100% Mute & Original Resolution Merge', () {
-    test('builds dialogue-gated 100% mute filter keeping music/ambient/singing 100% untouched', () {
+  group('FfmpegService Codec, Dialogue-Gated 100% Mute (+1s Hold) & Original Resolution Merge', () {
+    test('builds dialogue-gated 100% mute filter with +1.0s tail hold keeping music/ambient/singing 100% untouched', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
         SrtSegment(id: '2', index: 2, startMs: 5000, endMs: 7200, originalText: 'Go', khmerText: 'ទៅ'),
       ];
       final filter = FfmpegService.buildDialogueGatedAudioFilter(segs);
       expect(filter, startsWith('[0:a]volume=0:enable='));
-      expect(filter, contains('between(t,1.000,2.500)+between(t,5.000,7.200)'));
+      // +1000ms tail hold after each spoken segment: 2.500 -> 3.500, 7.200 -> 8.200!
+      expect(filter, contains('between(t,1.000,3.500)+between(t,5.000,8.200)'));
       expect(filter, endsWith('[orig]'));
 
       // Empty segments keeps original audio 100% untouched
       expect(FfmpegService.buildDialogueGatedAudioFilter(const []), equals('[0:a]anull[orig]'));
 
-      // Batches > 25 windows cleanly into chained volume filters
+      // Batches > 25 non-overlapping windows cleanly into chained volume filters
       final many = List<SrtSegment>.generate(
         60,
         (i) => SrtSegment(
           id: 's$i',
           index: i + 1,
-          startMs: i * 3000,
-          endMs: i * 3000 + 1500,
+          startMs: i * 4000,
+          endMs: i * 4000 + 1500,
           originalText: 'Line $i',
           khmerText: 'ឃ្លា $i',
         ),
@@ -202,6 +204,41 @@ void main() {
     });
   });
 
+  group('Natural A-Z Episode Sorting, Batch Visibility & Sherpa SenseVoice HD Cleaning', () {
+    test('sorts EP001-EP100, EP01-EP10, and 01-10 in strict Natural A-Z order', () {
+      final list1 = ['EP100.mp4', 'EP002.mp4', 'EP010.mp4', 'EP001.mp4'];
+      list1.sort(VideoProject.compareNaturalAz);
+      expect(list1, equals(['EP001.mp4', 'EP002.mp4', 'EP010.mp4', 'EP100.mp4']));
+
+      final list2 = ['EP10.mp4', 'EP01.mp4', 'EP02.mp4'];
+      list2.sort(VideoProject.compareNaturalAz);
+      expect(list2, equals(['EP01.mp4', 'EP02.mp4', 'EP10.mp4']));
+
+      final list3 = ['10_video.mp4', '02_video.mp4', '01_video.mp4'];
+      list3.sort(VideoProject.compareNaturalAz);
+      expect(list3, equals(['01_video.mp4', '02_video.mp4', '10_video.mp4']));
+    });
+
+    test('cleans SenseVoice metadata tags and drops BGM / hallucination outputs', () {
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('<|zh|><|NEUTRAL|><|Speech|>你好世界'),
+        equals('你好世界'),
+      );
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('<|zh|><|BGM|>♪ music ♪'),
+        isEmpty,
+      );
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('<|NOSPEECH|>'),
+        isEmpty,
+      );
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('<|zh|>谢谢 谢谢 谢谢 谢谢 谢谢'),
+        isEmpty,
+      );
+    });
+  });
+
   group('EdgeTtsService Authentic Piseth/Sreymom Neural Voices & Caching', () {
     test('resolves km-KH-PisethNeural & km-KH-SreymomNeural with optional pitch variants', () {
       final male = EdgeTtsService.resolveVoiceAndPitch('km-KH-PisethNeural');
@@ -244,25 +281,30 @@ void main() {
     });
   });
 
-  group('Two-Way SRT Sync, Live Dub Preview Gating & Smart Retry/Checkpoint Recovery', () {
-    test('findActiveSegmentIndex & findSpokenSegmentIndex match exact speech vs music gaps', () {
+  group('Two-Way SRT Sync, Live Dub Preview Gating (+1s Hold) & Smart Retry/Checkpoint Recovery', () {
+    test('findActiveSegmentIndex, findSpokenSegmentIndex & isOriginalAudioMutedAt (+1s hold)', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'A', khmerText: 'ក'),
-        SrtSegment(id: '2', index: 2, startMs: 4000, endMs: 6000, originalText: 'B', khmerText: 'ខ'),
-        SrtSegment(id: '3', index: 3, startMs: 7500, endMs: 9000, originalText: 'C', khmerText: 'គ'),
+        SrtSegment(id: '2', index: 2, startMs: 4500, endMs: 6000, originalText: 'B', khmerText: 'ខ'),
+        SrtSegment(id: '3', index: 3, startMs: 8500, endMs: 9000, originalText: 'C', khmerText: 'គ'),
       ];
       expect(EditorScreen.findActiveSegmentIndex(segs, 500), equals(-1));
       expect(EditorScreen.findActiveSegmentIndex(segs, 1500), equals(0));
       expect(EditorScreen.findActiveSegmentIndex(segs, 3200), equals(0));
-      expect(EditorScreen.findActiveSegmentIndex(segs, 4000), equals(1));
+      expect(EditorScreen.findActiveSegmentIndex(segs, 4500), equals(1));
       expect(EditorScreen.findActiveSegmentIndex(segs, 12000), equals(2));
 
-      // Strict spoken check returns -1 during music/ambient/singing gaps!
+      // Strict spoken check triggers TTS strictly inside [startMs, endMs]
       expect(EditorScreen.findSpokenSegmentIndex(segs, 500), equals(-1));
       expect(EditorScreen.findSpokenSegmentIndex(segs, 1500), equals(0));
       expect(EditorScreen.findSpokenSegmentIndex(segs, 3200), equals(-1));
-      expect(EditorScreen.findSpokenSegmentIndex(segs, 4000), equals(1));
-      expect(EditorScreen.findSpokenSegmentIndex(segs, 12000), equals(-1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 4500), equals(1));
+
+      // Original voice mute holds for +1.0s (1000ms) after dialogue ends (2500 -> 3500)!
+      expect(EditorScreen.isOriginalAudioMutedAt(segs, 500), isFalse);
+      expect(EditorScreen.isOriginalAudioMutedAt(segs, 2500), isTrue);
+      expect(EditorScreen.isOriginalAudioMutedAt(segs, 3200), isTrue); // Within +1s hold!
+      expect(EditorScreen.isOriginalAudioMutedAt(segs, 3600), isFalse); // After +1s hold -> 100% back!
     });
 
     test('RetryHelper retries up to 2 times and succeeds on 3rd attempt', () async {

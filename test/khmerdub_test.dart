@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -545,6 +546,114 @@ void main() {
       expect(translated[0].khmerText, equals('សួស្តី'));
       expect(translated[1].khmerText, equals('តោះទៅ'));
       expect(translated[2].khmerText, equals('ប្រយ័ត្នផង'));
+    });
+
+    test('splits 3-minute WAV into exact 1-minute chunks (1/3, 2/3, 3/3) and merges <5s tail', () {
+      // 16kHz, 16-bit mono => 32,000 bytes per second
+      const bytesPerSec = 16000 * 2;
+      final wav180s = GeminiService.buildWavBytes(Uint8List(180 * bytesPerSec));
+      final chunks3 = GeminiService.splitWavIntoChunks(wav180s, chunkSeconds: 60);
+      expect(chunks3.length, equals(3));
+      expect(chunks3[0].offsetMs, equals(0));
+      expect(chunks3[0].durationMs, equals(60000));
+      expect(chunks3[1].offsetMs, equals(60000));
+      expect(chunks3[1].durationMs, equals(60000));
+      expect(chunks3[2].offsetMs, equals(120000));
+      expect(chunks3[2].durationMs, equals(60000));
+
+      // 182s has a 2s trailing tail (< 5s minTailSeconds) -> merged into chunk 3/3
+      final wav182s = GeminiService.buildWavBytes(Uint8List(182 * bytesPerSec));
+      final chunksMerged = GeminiService.splitWavIntoChunks(wav182s, chunkSeconds: 60);
+      expect(chunksMerged.length, equals(3));
+      expect(chunksMerged[2].offsetMs, equals(120000));
+      expect(chunksMerged[2].durationMs, equals(62000));
+    });
+
+    test('parses MM:SS.mmm, HH:MM:SS.mmm, float seconds, and integer ms timestamps accurately', () {
+      expect(GeminiService.parseTimestampMs('00:05.250'), equals(5250));
+      expect(GeminiService.parseTimestampMs('01:02.500'), equals(62500));
+      expect(GeminiService.parseTimestampMs('00:01:02,500'), equals(62500));
+      expect(GeminiService.parseTimestampMs(12.4, maxChunkMs: 60000), equals(12400));
+      expect(GeminiService.parseTimestampMs(3400, maxChunkMs: 60000), equals(3400));
+    });
+
+    test('transcribeAudio processes 3-minute WAV as 1/3, 2/3, 3/3 and rebases global lip-sync timestamps', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('khmerdub_gemini_chunks_');
+      try {
+        const bytesPerSec = 16000 * 2;
+        final wavFile = File(p.join(tmpDir.path, 'three_min.wav'));
+        await wavFile.writeAsBytes(
+          GeminiService.buildWavBytes(Uint8List(180 * bytesPerSec)),
+        );
+
+        int reqNum = 0;
+        final mockClient = MockClient((req) async {
+          reqNum++;
+          final String chunkPayload;
+          if (reqNum == 1) {
+            chunkPayload =
+                '[{"start": "00:01.500", "end": "00:03.200", "text": "Minute one line.", "gender": "male"}]';
+          } else if (reqNum == 2) {
+            chunkPayload =
+                '[{"start": "00:02.000", "end": "00:04.100", "text": "Minute two line.", "gender": "female"}]';
+          } else {
+            chunkPayload =
+                '[{"start": "00:05.000", "end": "00:07.300", "text": "Minute three line.", "gender": "male"}]';
+          }
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {'text': chunkPayload},
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+
+        final service = GeminiService(client: mockClient);
+        var keys = const [
+          GeminiApiKey(id: 'k1', label: 'Key 1', apiKey: 'AIzaKeyChunkTest'),
+        ];
+        final progressLog = <String>[];
+
+        final segments = await service.transcribeAudio(
+          audioPath: wavFile.path,
+          keys: keys,
+          autoSwitchKey: true,
+          onKeysUpdated: (updated) => keys = updated,
+          onChunkProgress: (cur, total, startMs, endMs) {
+            progressLog.add('$cur/$total:$startMs-$endMs');
+          },
+        );
+
+        expect(reqNum, equals(3));
+        expect(
+          progressLog,
+          equals([
+            '1/3:0-60000',
+            '2/3:60000-120000',
+            '3/3:120000-180000',
+          ]),
+        );
+        expect(segments.length, equals(3));
+        expect(segments[0].startMs, equals(1500));
+        expect(segments[0].endMs, equals(3200));
+        expect(segments[1].startMs, equals(62000));
+        expect(segments[1].endMs, equals(64100));
+        expect(segments[2].startMs, equals(125000));
+        expect(segments[2].endMs, equals(127300));
+      } finally {
+        await tmpDir.delete(recursive: true);
+      }
     });
   });
 

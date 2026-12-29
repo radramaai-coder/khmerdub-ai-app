@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.6.0)
+      - name: Publish APK to GitHub Release (v1.7.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.6.0 >/dev/null 2>&1; then
-            gh release upload v1.6.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.7.0 >/dev/null 2>&1; then
+            gh release upload v1.7.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.6.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.6.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.6.0: Added STORAGE Clean temporary files card in Settings to reclaim invisible orphaned cache/temp/export files safely, integrated tuned Silero VAD (threshold 0.30, minSpeech 0.16s, minSilence 0.25s, maxSpeech 3.2s, +-0.10s padding) for Sherpa-ONNX, applied highpass=80 + loudnorm I=-16 pre-normalization, and tightened short-phrase lip-sync timestamps & Khmer translation length."
+            gh release create v1.7.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.7.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.7.0: Upgraded Gemini AI transcription to slice audio into exact 1-minute (60s) WAV chunks with live 1/N progress (e.g. 1/3, 2/3, 3/3), exact MM:SS.mmm lip-sync timestamp rebasing, per-chunk retry with multi-key failover, and 100% full-video dialogue coverage."
           fi

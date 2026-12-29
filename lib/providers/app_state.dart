@@ -676,14 +676,28 @@ class AppState extends ChangeNotifier {
               );
             } else {
               onStatus(
-                0.22,
-                'ជំហាន ១/៣៖ Gemini AI (${AppSettings.geminiModel}) កំពុងស្រង់ឃ្លាខ្លី ១–៣ វិនាទី...',
+                0.14,
+                'ជំហាន ១/៣៖ កំពុងរៀបចំចែកសំឡេងជាភាគ ១ នាទី (Gemini)...',
               );
               return geminiService.transcribeAudio(
                 audioPath: wav16kPath,
                 keys: _settings.geminiKeys,
                 autoSwitchKey: _settings.autoSwitchKey,
                 onKeysUpdated: _handleGeminiKeysUpdated,
+                isCancelled: isCancelled,
+                onChunkProgress: (current, total, startMs, endMs) {
+                  String fmt(int ms) {
+                    final s = ms ~/ 1000;
+                    final m = (s ~/ 60).toString().padLeft(2, '0');
+                    final rem = (s % 60).toString().padLeft(2, '0');
+                    return '$m:$rem';
+                  }
+                  final frac = total > 0 ? ((current - 1) / total) : 0.0;
+                  onStatus(
+                    0.14 + (frac * 0.28),
+                    'ជំហាន ១/៣៖ Gemini ស្រង់សំឡេង $current/$total (${fmt(startMs)}–${fmt(endMs)})...',
+                  );
+                },
               );
             }
           },

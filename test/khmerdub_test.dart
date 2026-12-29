@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -23,9 +22,11 @@ import 'package:khmerdub_ai/services/gender_ai_service.dart';
 import 'package:khmerdub_ai/services/srt_segmenter.dart';
 
 void main() {
-  group('SrtSegmenter (Short 1–3s Phrases, Dialogue-Only Music Filter & SRT)', () {
-    test('filters out music-only and sound-effect cues like (តន្ត្រីសោកសៅ)', () {
+  group('SrtSegmenter (Short 1–3s Phrases, Dialogue-Only Music/Singing Filter & SRT)', () {
+    test('filters out music, singing, and sound-effect cues like (តន្ត្រីសោកសៅ) & (ច្រៀង)', () {
       expect(SrtSegmenter.isNonSpeechCue('(តន្ត្រីសោកសៅ)'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('(ច្រៀង)'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('[singing]'), isTrue);
       expect(SrtSegmenter.isNonSpeechCue('[sad music]'), isTrue);
       expect(SrtSegmenter.isNonSpeechCue('♪ Music playing ♪'), isTrue);
       expect(SrtSegmenter.isNonSpeechCue('(BGM)'), isTrue);
@@ -43,8 +44,16 @@ void main() {
         SrtSegment(
           id: '2',
           index: 2,
-          startMs: 2500,
-          endMs: 4500,
+          startMs: 2100,
+          endMs: 4100,
+          originalText: '(singing)',
+          khmerText: '(ច្រៀង)',
+        ),
+        SrtSegment(
+          id: '3',
+          index: 3,
+          startMs: 4500,
+          endMs: 6500,
           originalText: 'We must leave now.',
           khmerText: 'យើងត្រូវចាកចេញឥឡូវនេះ។',
         ),
@@ -99,16 +108,34 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, Vocal-Only Removal & Original Resolution Merge', () {
-    test('builds stereo vocal-removal filter preserving low bass and stereo music/SFX', () {
-      final stereoFilter = FfmpegService.buildVocalRemovalFilter(audioChannels: 2);
-      expect(stereoFilter, contains('lowpass=f=160'));
-      expect(stereoFilter, contains('c0-0.95*c1'));
-      expect(stereoFilter, contains('[orig]'));
+  group('FfmpegService Codec, Dialogue-Gated 100% Mute & Original Resolution Merge', () {
+    test('builds dialogue-gated 100% mute filter keeping music/ambient/singing 100% untouched', () {
+      const segs = [
+        SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
+        SrtSegment(id: '2', index: 2, startMs: 5000, endMs: 7200, originalText: 'Go', khmerText: 'ទៅ'),
+      ];
+      final filter = FfmpegService.buildDialogueGatedAudioFilter(segs);
+      expect(filter, startsWith('[0:a]volume=0:enable='));
+      expect(filter, contains('between(t,1.000,2.500)+between(t,5.000,7.200)'));
+      expect(filter, endsWith('[orig]'));
 
-      final monoFilter = FfmpegService.buildVocalRemovalFilter(audioChannels: 1);
-      expect(monoFilter, contains('equalizer=f=1000'));
-      expect(monoFilter, contains('[orig]'));
+      // Empty segments keeps original audio 100% untouched
+      expect(FfmpegService.buildDialogueGatedAudioFilter(const []), equals('[0:a]anull[orig]'));
+
+      // Batches > 25 windows cleanly into chained volume filters
+      final many = List<SrtSegment>.generate(
+        60,
+        (i) => SrtSegment(
+          id: 's$i',
+          index: i + 1,
+          startMs: i * 3000,
+          endMs: i * 3000 + 1500,
+          originalText: 'Line $i',
+          khmerText: 'ឃ្លា $i',
+        ),
+      );
+      final batched = FfmpegService.buildDialogueGatedAudioFilter(many);
+      expect('volume=0:enable='.allMatches(batched).length, equals(3));
     });
 
     test('forces H.265/HEVC to libx264 ultrafast fastdecode -threads 0 without scaling', () {
@@ -175,23 +202,26 @@ void main() {
     });
   });
 
-  group('EdgeTtsService Dual Khmer Neural Engine & WAV Wrapping', () {
-    test('maps Khmer Male/Female voices cleanly to Gemini neural voices', () {
-      expect(EdgeTtsService.mapToGeminiVoiceName('km-KH-PisethNeural'), equals('Charon'));
-      expect(EdgeTtsService.mapToGeminiVoiceName('km-KH-SreymomNeural'), equals('Kore'));
-      expect(EdgeTtsService.isMaleVoiceOption('km-KH-PisethNeural'), isTrue);
-      expect(EdgeTtsService.isMaleVoiceOption('km-KH-SreymomNeural'), isFalse);
+  group('EdgeTtsService Authentic Piseth/Sreymom Neural Voices & Caching', () {
+    test('resolves km-KH-PisethNeural & km-KH-SreymomNeural with optional pitch variants', () {
+      final male = EdgeTtsService.resolveVoiceAndPitch('km-KH-PisethNeural');
+      expect(male.voiceName, equals('km-KH-PisethNeural'));
+      expect(male.pitch, equals('+0Hz'));
+
+      final maleDeep = EdgeTtsService.resolveVoiceAndPitch('km-KH-PisethNeural#deep');
+      expect(maleDeep.voiceName, equals('km-KH-PisethNeural'));
+      expect(maleDeep.pitch, equals('-4Hz'));
+
+      final female = EdgeTtsService.resolveVoiceAndPitch('km-KH-SreymomNeural');
+      expect(female.voiceName, equals('km-KH-SreymomNeural'));
+      expect(female.pitch, equals('+0Hz'));
+
+      final femaleBright = EdgeTtsService.resolveVoiceAndPitch('km-KH-SreymomNeural#bright');
+      expect(femaleBright.voiceName, equals('km-KH-SreymomNeural'));
+      expect(femaleBright.pitch, equals('+4Hz'));
     });
 
-    test('wraps raw 16-bit PCM bytes into a valid 44-byte RIFF WAVE header', () {
-      final pcm = Uint8List(480);
-      final wav = EdgeTtsService.wrapPcm16AsWav(pcm, sampleRate: 24000);
-      expect(wav.length, equals(44 + 480));
-      expect(String.fromCharCodes(wav.sublist(0, 4)), equals('RIFF'));
-      expect(String.fromCharCodes(wav.sublist(8, 12)), equals('WAVE'));
-    });
-
-    test('generates deterministic SHA-256 cache keys & SSML rate', () {
+    test('generates deterministic SHA-256 cache keys & pitch-preserving SSML rate', () {
       final k1 = EdgeTtsService.buildCacheKey(
         voiceId: 'km-KH-PisethNeural',
         speed: 1.2,
@@ -202,14 +232,20 @@ void main() {
         speed: 1.2,
         text: 'សួស្តី',
       );
+      final kFemale = EdgeTtsService.buildCacheKey(
+        voiceId: 'km-KH-SreymomNeural',
+        speed: 1.2,
+        text: 'សួស្តី',
+      );
       expect(k1, equals(k2));
+      expect(k1, isNot(equals(kFemale)));
       expect(EdgeTtsService.formatSsmlRate(1.3), equals('+30%'));
       expect(EdgeTtsService.formatSsmlRate(1.0), equals('+0%'));
     });
   });
 
-  group('Two-Way SRT Sync & Smart Retry/Checkpoint Recovery', () {
-    test('findActiveSegmentIndex matches exact range and nearest previous gap', () {
+  group('Two-Way SRT Sync, Live Dub Preview Gating & Smart Retry/Checkpoint Recovery', () {
+    test('findActiveSegmentIndex & findSpokenSegmentIndex match exact speech vs music gaps', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'A', khmerText: 'ក'),
         SrtSegment(id: '2', index: 2, startMs: 4000, endMs: 6000, originalText: 'B', khmerText: 'ខ'),
@@ -220,6 +256,13 @@ void main() {
       expect(EditorScreen.findActiveSegmentIndex(segs, 3200), equals(0));
       expect(EditorScreen.findActiveSegmentIndex(segs, 4000), equals(1));
       expect(EditorScreen.findActiveSegmentIndex(segs, 12000), equals(2));
+
+      // Strict spoken check returns -1 during music/ambient/singing gaps!
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 500), equals(-1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 1500), equals(0));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 3200), equals(-1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 4000), equals(1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 12000), equals(-1));
     });
 
     test('RetryHelper retries up to 2 times and succeeds on 3rd attempt', () async {

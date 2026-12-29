@@ -12,17 +12,20 @@ class SrtSegmenter {
   );
 
   static final RegExp _nonSpeechKeywords = RegExp(
-    r'(music|bgm|sound\s*effect|sfx|instrumental|applause|cheering|laughter|sighs?|groans?|crying|sobbing|silence|no\s*speech|background\s*noise|តន្ត្រី|ភ្លេង|សំឡេងផ្ទៃខាងក្រោយ|សំឡេងរំខាន|គ្មានសំឡេង|ដកដង្ហើម|សើច|យំ|音乐|背景音乐|配乐|音效|掌声|笑声|哭声|沉默|无声)',
+    r'(music|bgm|singing|sings?|song|lyrics?|vocals?|chorus|melody|sound\s*effect|sfx|instrumental|applause|cheering|laughter|sighs?|groans?|crying|sobbing|silence|no\s*speech|background\s*noise|តន្ត្រី|ភ្លេង|ច្រៀង|បទចម្រៀង|ចម្រៀង|សំឡេងផ្ទៃខាងក្រោយ|សំឡេងរំខាន|គ្មានសំឡេង|ដកដង្ហើម|សើច|យំ|音乐|背景音乐|配乐|唱歌|歌唱|歌声|歌词|歌曲|音效|掌声|笑声|哭声|沉默|无声)',
     caseSensitive: false,
   );
 
-  /// Returns true when [text] is purely a music, BGM, silence, or sound-effect
-  /// annotation (such as `(តន្ត្រីសោកសៅ)`, `[sad music]`, `♪ ... ♪`) rather than
-  /// actual character spoken dialogue.
+  /// Returns true when [text] is purely a music, singing, BGM, silence, or
+  /// sound-effect annotation (such as `(តន្ត្រីសោកសៅ)`, `(ច្រៀង)`, `[singing]`,
+  /// `♪ ... ♪`) rather than actual character spoken dialogue.
   static bool isNonSpeechCue(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return true;
-    if (trimmed.contains('♪') || trimmed.contains('♫') || trimmed.contains('🎵')) {
+    if (trimmed.contains('♪') ||
+        trimmed.contains('♫') ||
+        trimmed.contains('🎵') ||
+        trimmed.contains('🎶')) {
       return true;
     }
     if (_pureBracketedCue.hasMatch(trimmed)) {

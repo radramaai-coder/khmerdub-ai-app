@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.2.0)
+      - name: Publish APK to GitHub Release (v1.3.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.2.0 >/dev/null 2>&1; then
-            gh release upload v1.2.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.3.0 >/dev/null 2>&1; then
+            gh release upload v1.3.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.2.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.2.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.2.0: Fixed Khmer TTS voice synthesis (Gemini Neural TTS + HTTP 200 Google Khmer fallback), vocal-only removal keeping background music & ambient SFX, dialogue-only transcription filtering music cues, scrollable Editor UI keeping only Video Player pinned, and persistent release keystore signing for seamless future in-place APK updates."
+            gh release create v1.3.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.3.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.3.0: Restored authentic Microsoft Edge TTS voices (km-KH-PisethNeural & km-KH-SreymomNeural via Sec-MS-GEC v2), exact dialogue-gated 100% original voice muting during speech while keeping music, ambient SFX, and singing 100% untouched, real-time dubbed video preview before export, and persistent release keystore signing for seamless in-place update over v1.2.0."
           fi

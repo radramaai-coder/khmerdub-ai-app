@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
@@ -12,7 +13,7 @@ import '../theme/app_theme.dart';
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key});
 
-  /// Computes the active SRT index for [positionMs]:
+  /// Computes the active SRT index for [positionMs] (visual highlight):
   /// - Returns the segment containing [positionMs] (`startMs <= pos <= endMs`).
   /// - If between two segments, keeps the nearest previous segment highlighted.
   /// - Returns -1 if [segments] is empty or before the first segment.
@@ -33,6 +34,21 @@ class EditorScreen extends StatefulWidget {
     return nearestPrevious;
   }
 
+  /// Strict spoken-dialogue hit check for real-time audio gating & dub preview:
+  /// Returns the index ONLY when [positionMs] is strictly inside a spoken
+  /// segment (`startMs <= positionMs <= endMs`), and `-1` during music,
+  /// ambient SFX, or singing gaps so original audio stays 100% intact.
+  static int findSpokenSegmentIndex(List<SrtSegment> segments, int positionMs) {
+    for (int i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      if (positionMs >= seg.startMs && positionMs <= seg.endMs) {
+        return i;
+      }
+      if (seg.startMs > positionMs) break;
+    }
+    return -1;
+  }
+
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
@@ -44,6 +60,15 @@ class _EditorScreenState extends State<EditorScreen>
   VideoPlayerController? _videoController;
   String? _loadedVideoPath;
   bool _isMuted = false;
+
+  // Live Dubbed Video Preview (Edge TTS + Dialogue-Gated Original Voice Mute)
+  final AudioPlayer _previewDubPlayer = AudioPlayer();
+  bool _previewDubEnabled = true;
+  String? _currentPreviewSegmentId;
+  int _currentPreviewSegmentEndMs = -1;
+  double _lastAppliedVideoVolume = 1.0;
+  bool _wasVideoPlaying = false;
+  bool _isInSpokenDialogue = false;
 
   // Strict Two-Way SRT & Video Scrubbing Sync state
   final ScrollController _srtScrollController = ScrollController();
@@ -64,6 +89,7 @@ class _EditorScreenState extends State<EditorScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _stopPreviewDubAudio();
       final posMs = _videoController?.value.position.inMilliseconds ?? 0;
       if (posMs > 0 && mounted) {
         context.read<AppState>().updateActiveProjectVideoPosition(posMs);
@@ -76,8 +102,24 @@ class _EditorScreenState extends State<EditorScreen>
     WidgetsBinding.instance.removeObserver(this);
     _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
+    _previewDubPlayer.dispose();
     _srtScrollController.dispose();
     super.dispose();
+  }
+
+  void _stopPreviewDubAudio() {
+    _currentPreviewSegmentId = null;
+    _currentPreviewSegmentEndMs = -1;
+    _previewDubPlayer.stop().catchError((_) {});
+  }
+
+  void _setVideoVolumeGuarded(double targetVol) {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    if ((targetVol - _lastAppliedVideoVolume).abs() > 0.01) {
+      _lastAppliedVideoVolume = targetVol;
+      controller.setVolume(targetVol).catchError((_) {});
+    }
   }
 
   GlobalKey _keyForSegment(String segmentId) {
@@ -88,12 +130,16 @@ class _EditorScreenState extends State<EditorScreen>
     final targetPath = project?.videoPath;
     if (targetPath == _loadedVideoPath) return;
 
+    _stopPreviewDubAudio();
     _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
     _videoController = null;
     _loadedVideoPath = targetPath;
     _activeSegmentIndex = -1;
     _lastScrolledIndex = -1;
+    _wasVideoPlaying = false;
+    _isInSpokenDialogue = false;
+    _lastAppliedVideoVolume = _isMuted ? 0.0 : 1.0;
     _segmentKeys.clear();
 
     if (targetPath != null &&
@@ -104,7 +150,8 @@ class _EditorScreenState extends State<EditorScreen>
       final savedPosMs = project?.lastVideoPositionMs ?? 0;
       controller.initialize().then((_) async {
         if (!mounted) return;
-        await controller.setVolume(_isMuted ? 0.0 : 1.0);
+        _lastAppliedVideoVolume = _isMuted ? 0.0 : 1.0;
+        await controller.setVolume(_lastAppliedVideoVolume);
         if (savedPosMs > 0 && savedPosMs < controller.value.duration.inMilliseconds) {
           await controller.seekTo(Duration(milliseconds: savedPosMs));
         }
@@ -122,14 +169,124 @@ class _EditorScreenState extends State<EditorScreen>
 
   void _onVideoControllerTick() {
     if (!mounted || _videoController == null) return;
+    final val = _videoController!.value;
+    final isPlaying = val.isPlaying;
+
     if (!_isScrubbing) {
-      final posMs = _videoController!.value.position.inMilliseconds;
+      final posMs = val.position.inMilliseconds;
       _updateActiveSegmentForPosition(posMs, isScrubbing: false);
+      _syncLiveDubPreviewAudio(posMs, isPlaying: isPlaying);
       if (posMs > 0) {
         context.read<AppState>().updateActiveProjectVideoPosition(posMs);
       }
     }
     setState(() {});
+  }
+
+  /// Synchronizes real-time Khmer Edge TTS playback AND dialogue-gated 100%
+  /// original voice muting during video playback (before exporting!).
+  void _syncLiveDubPreviewAudio(int posMs, {required bool isPlaying}) {
+    final project = context.read<AppState>().activeProject;
+    if (project == null) return;
+
+    if (!isPlaying) {
+      if (_wasVideoPlaying) {
+        _wasVideoPlaying = false;
+        _stopPreviewDubAudio();
+      }
+      _isInSpokenDialogue = false;
+      _setVideoVolumeGuarded(_isMuted ? 0.0 : 1.0);
+      return;
+    }
+
+    _wasVideoPlaying = true;
+    final spokenIdx = EditorScreen.findSpokenSegmentIndex(
+      project.segments,
+      posMs,
+    );
+    _isInSpokenDialogue = spokenIdx >= 0;
+
+    final hasAnyDub = project.segments.any(
+      (s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
+    );
+
+    // 1. Exact Dialogue-Gated Original Video Volume:
+    //    - Inside spoken dialogue when Remove Voice is ON -> 0% (100% muted!)
+    //    - Outside spoken dialogue (music / ambient SFX / singing) -> 100% original!
+    final double targetVideoVol;
+    if (_isMuted) {
+      targetVideoVol = 0.0;
+    } else if (project.removeOriginalVoice && spokenIdx >= 0) {
+      targetVideoVol = 0.0;
+    } else if (_previewDubEnabled &&
+        hasAnyDub &&
+        !project.removeOriginalVoice &&
+        spokenIdx >= 0) {
+      targetVideoVol = 0.28;
+    } else {
+      targetVideoVol = 1.0;
+    }
+    _setVideoVolumeGuarded(targetVideoVol);
+
+    // 2. Real-Time Khmer Edge TTS Dub Playback:
+    if (!_previewDubEnabled || _isMuted) {
+      if (_currentPreviewSegmentId != null) {
+        _stopPreviewDubAudio();
+      }
+      return;
+    }
+
+    if (spokenIdx >= 0) {
+      final seg = project.segments[spokenIdx];
+      if (_currentPreviewSegmentId != seg.id) {
+        _currentPreviewSegmentId = seg.id;
+        _currentPreviewSegmentEndMs = seg.endMs;
+        final path = seg.ttsAudioPath;
+        if (path != null && path.isNotEmpty && File(path).existsSync()) {
+          final offsetMs = (posMs - seg.startMs).clamp(0, seg.durationMs);
+          _playDubClipForPreview(path, startOffsetMs: offsetMs);
+        } else {
+          _previewDubPlayer.stop().catchError((_) {});
+        }
+      }
+    } else {
+      // Outside spoken dialogue: allow up to 250ms tail for final syllable,
+      // then clear cleanly so next dialogue segment triggers immediately.
+      if (_currentPreviewSegmentId != null &&
+          (posMs > _currentPreviewSegmentEndMs + 250 ||
+              posMs < _currentPreviewSegmentEndMs - 5000)) {
+        _stopPreviewDubAudio();
+      }
+    }
+  }
+
+  Future<void> _playDubClipForPreview(
+    String filePath, {
+    int startOffsetMs = 0,
+  }) async {
+    try {
+      await _previewDubPlayer.stop();
+      await _previewDubPlayer.setVolume(1.0);
+      await _previewDubPlayer.play(
+        DeviceFileSource(filePath),
+        position: startOffsetMs > 120
+            ? Duration(milliseconds: startOffsetMs)
+            : Duration.zero,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _startDubPreviewFromBeginning() async {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    _stopPreviewDubAudio();
+    setState(() {
+      _previewDubEnabled = true;
+      _isMuted = false;
+      _isScrubbing = false;
+    });
+    await controller.seekTo(Duration.zero);
+    await controller.play();
   }
 
   void _updateActiveSegmentForPosition(
@@ -178,9 +335,9 @@ class _EditorScreenState extends State<EditorScreen>
     }
 
     // Target card is currently outside viewport: jump cleanly to estimated offset
-    // (accounting for the scrollable Remove Voice + 2 Buttons header above SRT cards).
+    // (accounting for the scrollable Remove Voice + 2 Buttons + Preview header).
     if (_srtScrollController.hasClients) {
-      const double scrollableHeaderHeight = 200.0;
+      const double scrollableHeaderHeight = 250.0;
       final maxExtent = _srtScrollController.position.maxScrollExtent;
       final viewport = _srtScrollController.position.viewportDimension;
       final rawOffset = scrollableHeaderHeight +
@@ -206,6 +363,7 @@ class _EditorScreenState extends State<EditorScreen>
   Future<void> _seekToSegment(List<SrtSegment> segments, int index) async {
     if (index < 0 || index >= segments.length) return;
     final seg = segments[index];
+    _stopPreviewDubAudio();
     setState(() {
       _activeSegmentIndex = index;
       _scrubPositionMs = seg.startMs;
@@ -515,17 +673,37 @@ class _EditorScreenState extends State<EditorScreen>
             isMuted: _isMuted,
             isScrubbing: _isScrubbing,
             scrubPositionMs: _scrubPositionMs,
+            livePreviewBadge: (_videoController?.value.isPlaying == true &&
+                    _previewDubEnabled &&
+                    !_isMuted &&
+                    project.segments.any(
+                      (s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
+                    ))
+                ? (_isInSpokenDialogue
+                    ? (project.removeOriginalVoice
+                        ? 'Preview ខ្មែរ • បិទសំឡេងដើម 100%'
+                        : 'Preview ខ្មែរ • សំឡេងដើម 28%')
+                    : 'ភ្លេង/បរិយាកាស/ច្រៀងដើម 100%')
+                : null,
+            livePreviewInSpeech: _isInSpokenDialogue,
             onToggleMute: () {
               setState(() => _isMuted = !_isMuted);
-              _videoController?.setVolume(_isMuted ? 0.0 : 1.0);
+              if (_isMuted) {
+                _stopPreviewDubAudio();
+                _setVideoVolumeGuarded(0.0);
+              } else {
+                _setVideoVolumeGuarded(1.0);
+              }
             },
             onScrubStart: (ms) {
+              _stopPreviewDubAudio();
               setState(() {
                 _isScrubbing = true;
                 _scrubPositionMs = ms;
               });
             },
             onScrubChanged: (ms) {
+              _stopPreviewDubAudio();
               setState(() {
                 _isScrubbing = true;
                 _scrubPositionMs = ms;
@@ -545,7 +723,7 @@ class _EditorScreenState extends State<EditorScreen>
           ),
         ),
 
-        // Scrollable body: Remove Original Voice toggle + 2 Grid Buttons + Status + SRT Cards
+        // Scrollable body: Remove Original Voice toggle + 2 Grid Buttons + Dub Preview + Status + SRT Cards
         Expanded(
           child: ListView.builder(
             controller: _srtScrollController,
@@ -554,12 +732,20 @@ class _EditorScreenState extends State<EditorScreen>
             itemCount: 1 + (project.segments.isEmpty ? 1 : project.segments.length),
             itemBuilder: (context, listIdx) {
               if (listIdx == 0) {
+                final dubbedCount = project.segments
+                    .where(
+                      (s) =>
+                          s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
+                    )
+                    .length;
+                final isPreviewReady = dubbedCount > 0;
+
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Scrollable Remove Original Voice toggle (keeps background music & ambient SFX!)
+                    // Scrollable Remove Original Voice toggle (100% dialogue-only mute, 100% music/ambient/singing preserved!)
                     Container(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+                      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
                       decoration: BoxDecoration(
                         color: AppColors.cardSurface,
                         borderRadius: BorderRadius.circular(14),
@@ -586,9 +772,9 @@ class _EditorScreenState extends State<EditorScreen>
                                   ),
                                 ),
                                 Text(
-                                  'រក្សាតន្ត្រី និងសំឡេងបរិយាកាសដើម',
+                                  'បាត់សំឡេងដើម 100% តែពេលតួអង្គនិយាយ • ភ្លេង/បរិយាកាស/ច្រៀងនៅ 100%',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 10.5,
                                     color: AppColors.textSecondary,
                                   ),
                                 ),
@@ -623,7 +809,7 @@ class _EditorScreenState extends State<EditorScreen>
                         Expanded(
                           child: _EditorPrimaryActionButton(
                             title: '២. បង្កើតសំឡេង',
-                            subtitle: 'Khmer Neural TTS + Cache',
+                            subtitle: 'Edge TTS (Piseth / Sreymom)',
                             icon: Icons.record_voice_over_rounded,
                             isLoading: state.isGeneratingVoices,
                             gradient: const LinearGradient(
@@ -638,6 +824,105 @@ class _EditorScreenState extends State<EditorScreen>
                         ),
                       ],
                     ),
+
+                    // Real-Time Dubbed Preview Banner (Preview before Export!)
+                    if (isPreviewReady) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+                        decoration: BoxDecoration(
+                          color: _previewDubEnabled
+                              ? AppColors.success.withValues(alpha: 0.12)
+                              : AppColors.cardSurface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: _previewDubEnabled
+                                ? AppColors.success.withValues(alpha: 0.55)
+                                : AppColors.border,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.headphones_rounded,
+                              size: 19,
+                              color: _previewDubEnabled
+                                  ? AppColors.success
+                                  : AppColors.textMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Preview សំឡេងខ្មែរមុន Export ($dubbedCount/${project.segments.length})',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    _previewDubEnabled
+                                        ? (project.removeOriginalVoice
+                                            ? 'ចាក់សំឡេង Edge TTS + បិទសំឡេងនិយាយដើម 100% ពេលចាក់វីដេអូ'
+                                            : 'ចាក់សំឡេង Edge TTS លាយជាមួយសំឡេងដើម 28%')
+                                        : 'កំពុងស្តាប់សំឡេងវីដេអូដើម (បើកវិញដើម្បី Preview)',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton.icon(
+                              onPressed: isBusy
+                                  ? null
+                                  : _startDubPreviewFromBeginning,
+                              style: TextButton.styleFrom(
+                                backgroundColor:
+                                    AppColors.success.withValues(alpha: 0.2),
+                                foregroundColor: const Color(0xFF6EE7B7),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 17,
+                              ),
+                              label: const Text(
+                                'Preview',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Switch(
+                              value: _previewDubEnabled,
+                              onChanged: (val) {
+                                setState(() => _previewDubEnabled = val);
+                                if (!val) {
+                                  _stopPreviewDubAudio();
+                                  _setVideoVolumeGuarded(_isMuted ? 0.0 : 1.0);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
 
                     // Compact inline status / error indicator
                     if (state.editorStatusText.isNotEmpty) ...[
@@ -869,6 +1154,10 @@ class _EditorScreenState extends State<EditorScreen>
                         state.updateSegmentSpeed(seg.id, val),
                     onPlayTap: () async {
                       try {
+                        _stopPreviewDubAudio();
+                        if (_videoController?.value.isPlaying == true) {
+                          await _videoController?.pause();
+                        }
                         await state.playOrStopSegment(seg.id);
                       } catch (e) {
                         if (!context.mounted) return;
@@ -899,6 +1188,8 @@ class _VideoPlayerCard extends StatelessWidget {
   final bool isMuted;
   final bool isScrubbing;
   final int scrubPositionMs;
+  final String? livePreviewBadge;
+  final bool livePreviewInSpeech;
   final VoidCallback onToggleMute;
   final ValueChanged<int> onScrubStart;
   final ValueChanged<int> onScrubChanged;
@@ -910,6 +1201,8 @@ class _VideoPlayerCard extends StatelessWidget {
     required this.isMuted,
     required this.isScrubbing,
     required this.scrubPositionMs,
+    this.livePreviewBadge,
+    this.livePreviewInSpeech = false,
     required this.onToggleMute,
     required this.onScrubStart,
     required this.onScrubChanged,
@@ -979,6 +1272,45 @@ class _VideoPlayerCard extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      if (livePreviewBadge != null)
+                        Positioned(
+                          top: 8,
+                          left: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: (livePreviewInSpeech
+                                      ? AppColors.primaryStart
+                                      : AppColors.success)
+                                  .withValues(alpha: 0.85),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  livePreviewInSpeech
+                                      ? Icons.record_voice_over_rounded
+                                      : Icons.music_note_rounded,
+                                  color: Colors.white,
+                                  size: 12.5,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  livePreviewBadge!,
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       if (initialized)
                         GestureDetector(

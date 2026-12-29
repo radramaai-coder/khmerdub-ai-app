@@ -178,7 +178,7 @@ class GeminiService {
     const prompt = '''
 Transcribe ONLY actual human spoken dialogue in this audio with accurate millisecond timestamps.
 CRITICAL REQUIREMENTS:
-1. STRICTLY SKIP ALL non-speech sections: DO NOT output background music, sad/dramatic music, sound effects, breathing, sighs, laughter, crying, footsteps, or silence. NEVER output labels like "(sad music)", "[music]", "(BGM)", "(sighs)", "♪", etc. If nobody is speaking words during a music section, output NOTHING for that time range.
+1. STRICTLY SKIP ALL non-speech AND singing sections: DO NOT output background music, sad/dramatic music, singing, song lyrics, humming, chorus vocals, sound effects, breathing, sighs, laughter, crying, footsteps, or silence. NEVER output labels like "(sad music)", "(singing)", "[music]", "(BGM)", "(sighs)", "♪", etc. If nobody is speaking normal dialogue (including during songs/singing or music-only parts), output NOTHING for that time range so original music and singing stay 100% preserved.
 2. Split spoken dialogue into SHORT natural phrases lasting about 1 to 3 seconds each (1000ms to 3000ms per line) so voice dubbing matches lip movement accurately.
 3. Detect speaker voice gender for each spoken phrase: "male" or "female".
 4. Return ONLY a strict JSON array matching this exact schema:
@@ -293,7 +293,7 @@ Translate each spoken dialogue line into natural, idiomatic, spoken Khmer (ភ�
 RULES:
 1. Keep each Khmer line concise so it can be spoken comfortably within its `duration_ms` (1–3 seconds).
 2. Respect the speaker `gender` ("male" / "female") for natural Khmer pronouns and tone.
-3. If an input item is ONLY a music/sound-effect description (e.g., "(sad music)", "[BGM]"), return an EMPTY string "" for its `khmer` field. NEVER output "(តន្ត្រី...)" or sound descriptions.
+3. If an input item is ONLY a music, singing/song lyrics, or sound-effect description (e.g., "(sad music)", "(singing)", "[BGM]", song lyrics), return an EMPTY string "" for its `khmer` field so original music and singing stay 100% untouched. NEVER output "(តន្ត្រី...)", "(ច្រៀង...)", or sound descriptions.
 4. Preserve exact `index` values. Do NOT merge lines.
 5. Return ONLY a strict JSON array:
 [{"index": 1, "khmer": "អត្ថបទបកប្រែជាភាសាខ្មែរ"}]

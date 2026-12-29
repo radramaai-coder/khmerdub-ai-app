@@ -287,35 +287,60 @@ class FfmpegService {
     return MergeStrategy.originalTranscodeMatchFirst;
   }
 
-  /// Builds an FFmpeg audio filter graph that removes ONLY the original
-  /// characters' spoken vocals while preserving background music and ambient
-  /// sound effects (`[orig]` output pad).
+  /// Builds a dialogue-gated FFmpeg audio filter graph (`[orig]` output pad)
+  /// that mutes the original video audio **100% (`volume=0`) ONLY during spoken
+  /// character dialogue segments** (`[startMs, endMs]`), while leaving music,
+  /// ambient sound effects, and singing **100% untouched (`volume=1.0`)**!
   ///
-  /// - **Stereo (`channels >= 2`)**: Preserves low bass (< 160 Hz) + cancels
-  ///   center-panned dialogue (`L - 0.95*R`, `R - 0.95*L`) above 160 Hz with
-  ///   gentle vocal-formant notch EQ so stereo music & ambient SFX stay rich.
-  /// - **Mono (`channels <= 1`)**: Attenuates human speech formant bands
-  ///   (`350Hz`, `1000Hz`, `2400Hz`) instead of muting the entire track.
-  static String buildVocalRemovalFilter({
-    required int audioChannels,
-    double bgVolume = 0.72,
+  /// - Overlapping or near-adjacent windows (`<= mergeGapMs`) are merged into
+  ///   clean continuous mute spans so there are no micro-clicks between phrases.
+  /// - Windows are batched (`maxWindowsPerFilter` per chained `volume` filter)
+  ///   so even long movies with hundreds of lines never overflow FFmpeg's
+  ///   expression parser.
+  static String buildDialogueGatedAudioFilter(
+    List<SrtSegment> segments, {
+    int mergeGapMs = 50,
+    int maxWindowsPerFilter = 25,
   }) {
-    final vol = bgVolume.toStringAsFixed(2);
-    if (audioChannels >= 2) {
-      return '[0:a]asplit=2[a_low][a_hi];'
-          '[a_low]lowpass=f=160,volume=0.80[bass];'
-          '[a_hi]highpass=f=160,'
-          'pan=stereo|c0=c0-0.95*c1|c1=c1-0.95*c0,'
-          'equalizer=f=1000:t=q:w=1.2:g=-6,'
-          'equalizer=f=2400:t=q:w=1.2:g=-5,'
-          'volume=0.88[sides];'
-          '[bass][sides]amix=inputs=2:duration=first:normalize=0,'
-          'volume=$vol[orig]';
+    final validWindows = <(int, int)>[];
+    for (final seg in segments) {
+      if (seg.endMs > seg.startMs) {
+        validWindows.add((math.max(0, seg.startMs), seg.endMs));
+      }
     }
-    return '[0:a]equalizer=f=350:t=q:w=1.0:g=-8,'
-        'equalizer=f=1000:t=q:w=0.8:g=-16,'
-        'equalizer=f=2400:t=q:w=1.0:g=-14,'
-        'volume=0.38[orig]';
+    if (validWindows.isEmpty) {
+      return '[0:a]anull[orig]';
+    }
+
+    validWindows.sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final win in validWindows) {
+      if (merged.isEmpty) {
+        merged.add(win);
+      } else {
+        final prev = merged.last;
+        if (win.$1 <= prev.$2 + mergeGapMs) {
+          merged[merged.length - 1] = (prev.$1, math.max(prev.$2, win.$2));
+        } else {
+          merged.add(win);
+        }
+      }
+    }
+
+    final batchFilters = <String>[];
+    final step = maxWindowsPerFilter.clamp(1, 50);
+    for (int i = 0; i < merged.length; i += step) {
+      final batch = merged.sublist(i, math.min(i + step, merged.length));
+      final expr = batch
+          .map(
+            (w) =>
+                'between(t,${(w.$1 / 1000.0).toStringAsFixed(3)},${(w.$2 / 1000.0).toStringAsFixed(3)})',
+          )
+          .join('+');
+      batchFilters.add("volume=0:enable='$expr'");
+    }
+
+    return '[0:a]${batchFilters.join(',')}[orig]';
   }
 
   /// Checks whether a dubbed audio track exists on disk and contains audio data.
@@ -335,9 +360,10 @@ class FfmpegService {
     return outPath;
   }
 
-  /// Exports the final dubbed video with Khmer audio overlay, vocal-only
-  /// original voice removal (preserving music & ambient SFX), pitch-preserving
-  /// speed alignment, live FFmpeg progress updates, and fast `ultrafast` H.265 → H.264.
+  /// Exports the final dubbed video with Khmer Edge TTS audio overlay,
+  /// dialogue-gated 100% original speech muting (keeping music, ambient SFX &
+  /// singing 100% untouched), pitch-preserving speed alignment, live FFmpeg
+  /// progress updates, and fast `ultrafast` H.265 → H.264.
   Future<String> exportDubbedVideo({
     required VideoProject project,
     required ExportFormat format,
@@ -407,14 +433,12 @@ class FfmpegService {
       if (!probe.hasAudio) {
         cmd = '-y -i ${_quote(project.videoPath)} -map 0:v:0 -an '
             '$videoCodecArgs -movflags +faststart ${_quote(outPath)}';
-      } else if (removeOriginalVoice) {
-        // Remove ONLY original character vocals while keeping music & ambient SFX!
-        final vocalFilter = buildVocalRemovalFilter(
-          audioChannels: probe.audioChannels,
-          bgVolume: 0.85,
-        );
+      } else if (removeOriginalVoice && project.segments.isNotEmpty) {
+        // Mute original audio 100% ONLY during spoken dialogue segments;
+        // music, ambient SFX, and singing stay 100% untouched!
+        final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
         cmd = '-y -i ${_quote(project.videoPath)} '
-            '-filter_complex "$vocalFilter" '
+            '-filter_complex "$gatedFilter" '
             '-map 0:v:0 -map "[orig]" $videoCodecArgs '
             '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
             '${_quote(outPath)}';
@@ -429,26 +453,23 @@ class FfmpegService {
           '-c:a aac -b:a 192k -ar 48000 -ac 2 -shortest -movflags +faststart '
           '${_quote(outPath)}';
     } else if (removeOriginalVoice) {
-      // Remove ONLY spoken character vocals from [0:a], PRESERVING background music
-      // and ambient sound effects cleanly underneath the Khmer dubbed voice!
-      final vocalRemoval = buildVocalRemovalFilter(
-        audioChannels: probe.audioChannels,
-        bgVolume: keepBackgroundMusic ? 0.82 : 0.72,
-      );
+      // Dialogue-gated 100% mute during spoken dialogue, 100% original audio
+      // everywhere else (music, ambient SFX, singing)!
+      final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
       cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-          '-filter_complex "$vocalRemoval;'
-          '[1:a]volume=1.25[dub];'
-          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]" '
+          '-filter_complex "$gatedFilter;'
+          '[1:a]volume=1.18[dub];'
+          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
           '-map 0:v:0 -map "[aout]" $videoCodecArgs '
           '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
           '${_quote(outPath)}';
     } else {
       // Keep original audio softly ducked under Khmer dubbing.
-      final origVolume = keepBackgroundMusic ? 0.25 : 0.35;
+      final origVolume = keepBackgroundMusic ? 0.28 : 0.35;
       cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
           '-filter_complex "[0:a]volume=$origVolume[orig];'
-          '[1:a]volume=1.20[dub];'
-          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]" '
+          '[1:a]volume=1.18[dub];'
+          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
           '-map 0:v:0 -map "[aout]" $videoCodecArgs '
           '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
           '${_quote(outPath)}';

@@ -1,0 +1,356 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../models/app_settings.dart';
+import '../models/gemini_key.dart';
+import '../models/srt_segment.dart';
+import 'srt_segmenter.dart';
+
+typedef KeysUpdatedCallback = void Function(List<GeminiApiKey> updatedKeys);
+
+class GeminiService {
+  static const String modelId = AppSettings.geminiModel; // gemini-3.1-flash-lite
+  static const String _baseUrl =
+      'https://generativelanguage.googleapis.com/v1beta/models';
+
+  final http.Client _client;
+
+  GeminiService({http.Client? client}) : _client = client ?? http.Client();
+
+  /// Calls Gemini API (`gemini-3.1-flash-lite`) with automatic multi-key
+  /// failover on HTTP 429, 403, or 5xx when [autoSwitchKey] is enabled.
+  Future<String> generateContentWithFailover({
+    required List<GeminiApiKey> keys,
+    required bool autoSwitchKey,
+    required Map<String, dynamic> requestBody,
+    required KeysUpdatedCallback onKeysUpdated,
+  }) async {
+    if (keys.isEmpty) {
+      throw Exception(
+        'មិនទាន់មាន Gemini API Key ទេ។ សូមបន្ថែម Key នៅក្នុងផ្ទាំង «ការកំណត់»។',
+      );
+    }
+
+    var workingKeys = List<GeminiApiKey>.from(keys);
+    final attemptedIds = <String>{};
+
+    while (true) {
+      final candidateIdx = _selectNextKeyIndex(workingKeys, attemptedIds);
+      if (candidateIdx == -1) {
+        throw Exception(
+          'Gemini API Key ទាំងអស់បានអស់ Credit ឬមានបញ្ហា (429/403/5xx)។ សូមបន្ថែម Key ថ្មី ឬ Reset ស្ថានភាព Key ក្នុង «ការកំណត់»។',
+        );
+      }
+
+      final currentKey = workingKeys[candidateIdx];
+      attemptedIds.add(currentKey.id);
+
+      // Mark active candidate as "In Use" and demote any other non-exhausted inUse key to "Active".
+      workingKeys = [
+        for (int i = 0; i < workingKeys.length; i++)
+          if (i == candidateIdx)
+            workingKeys[i].copyWith(
+              status: ApiKeyStatus.inUse,
+              lastUsedAt: DateTime.now(),
+              clearError: true,
+            )
+          else if (workingKeys[i].status == ApiKeyStatus.inUse)
+            workingKeys[i].copyWith(status: ApiKeyStatus.active)
+          else
+            workingKeys[i],
+      ];
+      onKeysUpdated(workingKeys);
+
+      final uri = Uri.parse(
+        '$_baseUrl/$modelId:generateContent?key=${Uri.encodeQueryComponent(currentKey.apiKey.trim())}',
+      );
+
+      try {
+        final response = await _client
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/json'},
+              body: jsonEncode(requestBody),
+            )
+            .timeout(const Duration(seconds: 90));
+
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final bodyText = utf8.decode(response.bodyBytes);
+          final decoded = jsonDecode(bodyText) as Map<String, dynamic>;
+          final candidates = decoded['candidates'] as List<dynamic>? ?? const [];
+          if (candidates.isEmpty) {
+            throw Exception('Gemini មិនបានត្រឡប់លទ្ធផលទេ');
+          }
+          final content =
+              (candidates.first as Map<String, dynamic>)['content']
+                  as Map<String, dynamic>?;
+          final parts = content?['parts'] as List<dynamic>? ?? const [];
+          final text = parts
+              .map((p) => (p as Map<String, dynamic>)['text'] as String? ?? '')
+              .join()
+              .trim();
+          if (text.isEmpty) {
+            throw Exception('លទ្ធផលពី Gemini ទទេ');
+          }
+          return text;
+        }
+
+        final isSwitchableError = response.statusCode == 429 ||
+            response.statusCode == 403 ||
+            response.statusCode >= 500;
+
+        if (isSwitchableError) {
+          workingKeys[candidateIdx] = workingKeys[candidateIdx].copyWith(
+            status: ApiKeyStatus.exhausted,
+            lastError: 'HTTP ${response.statusCode}',
+          );
+          onKeysUpdated(List<GeminiApiKey>.from(workingKeys));
+
+          if (autoSwitchKey) {
+            continue; // Try the next active key seamlessly.
+          }
+          throw Exception(
+            'Gemini API Key "${currentKey.label}" មានបញ្ហា HTTP ${response.statusCode} (Auto-Switch Key ត្រូវបានបិទ)',
+          );
+        }
+
+        // Non-retryable client error (e.g. 400 invalid argument).
+        String detail = 'HTTP ${response.statusCode}';
+        try {
+          final errJson =
+              jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+          detail =
+              (errJson['error'] as Map<String, dynamic>?)?['message']
+                  as String? ??
+              detail;
+        } catch (_) {}
+        throw Exception('Gemini API Error: $detail');
+      } on SocketException catch (e) {
+        throw Exception('គ្មានការភ្ជាប់អ៊ីនធឺណិតសម្រាប់ Gemini API: ${e.message}');
+      }
+    }
+  }
+
+  int _selectNextKeyIndex(
+    List<GeminiApiKey> keys,
+    Set<String> attemptedIds,
+  ) {
+    // 1. Prefer key currently marked In Use if not yet attempted.
+    for (int i = 0; i < keys.length; i++) {
+      if (keys[i].status == ApiKeyStatus.inUse &&
+          !attemptedIds.contains(keys[i].id) &&
+          keys[i].apiKey.trim().isNotEmpty) {
+        return i;
+      }
+    }
+    // 2. Otherwise pick next Active key.
+    for (int i = 0; i < keys.length; i++) {
+      if (keys[i].status == ApiKeyStatus.active &&
+          !attemptedIds.contains(keys[i].id) &&
+          keys[i].apiKey.trim().isNotEmpty) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// Transcribes an audio file directly with `gemini-3.1-flash-lite` into
+  /// concise 1–3 second phrases with speaker gender hints.
+  Future<List<SrtSegment>> transcribeAudio({
+    required String audioPath,
+    required List<GeminiApiKey> keys,
+    required bool autoSwitchKey,
+    required KeysUpdatedCallback onKeysUpdated,
+  }) async {
+    final file = File(audioPath);
+    if (!await file.exists()) {
+      throw Exception('រកមិនឃើញឯកសារសំឡេងសម្រាប់ Transcribe');
+    }
+    final bytes = await file.readAsBytes();
+    final base64Audio = base64Encode(bytes);
+    final mimeType =
+        audioPath.toLowerCase().endsWith('.wav') ? 'audio/wav' : 'audio/mp3';
+
+    const prompt = '''
+Transcribe all spoken dialogue in this audio with accurate millisecond timestamps.
+CRITICAL REQUIREMENTS:
+1. Split dialogue into SHORT natural spoken phrases lasting about 1 to 3 seconds each (1000ms to 3000ms per line) so voice dubbing can match lip movement accurately. Never output long paragraphs in a single item.
+2. Detect speaker voice gender for each phrase: "male" or "female".
+3. Return ONLY a strict JSON array matching this exact schema:
+[
+  {"start_ms": 0, "end_ms": 2100, "text": "Original spoken text", "gender": "male"}
+]
+''';
+
+    final body = {
+      'contents': [
+        {
+          'parts': [
+            {
+              'inlineData': {
+                'mimeType': mimeType,
+                'data': base64Audio,
+              },
+            },
+            {'text': prompt},
+          ],
+        },
+      ],
+      'generationConfig': {
+        'temperature': 0.1,
+        'responseMimeType': 'application/json',
+      },
+    };
+
+    final rawText = await generateContentWithFailover(
+      keys: keys,
+      autoSwitchKey: autoSwitchKey,
+      requestBody: body,
+      onKeysUpdated: onKeysUpdated,
+    );
+
+    final parsed = _extractJsonList(rawText);
+    final List<SrtSegment> rawSegments = [];
+    for (int i = 0; i < parsed.length; i++) {
+      final item = parsed[i];
+      final startMs = (item['start_ms'] as num?)?.toInt() ?? (i * 2200);
+      final endMs = (item['end_ms'] as num?)?.toInt() ?? (startMs + 2000);
+      final text = (item['text'] as String? ?? '').trim();
+      if (text.isEmpty) continue;
+
+      rawSegments.add(
+        SrtSegment(
+          id: 'seg_${i + 1}_$startMs',
+          index: i + 1,
+          startMs: startMs,
+          endMs: endMs > startMs ? endMs : startMs + 1500,
+          originalText: text,
+          khmerText: '',
+          gender: SpeakerGender.fromString(item['gender'] as String?),
+        ),
+      );
+    }
+
+    return SrtSegmenter.enforceShortPhrases(rawSegments);
+  }
+
+  /// Translates SRT segments into natural spoken Khmer suitable for voiceover dubbing
+  /// using `gemini-3.1-flash-lite`.
+  Future<List<SrtSegment>> translateSegmentsToKhmer({
+    required List<SrtSegment> segments,
+    required List<GeminiApiKey> keys,
+    required bool autoSwitchKey,
+    required KeysUpdatedCallback onKeysUpdated,
+    void Function(int completed, int total)? onProgress,
+  }) async {
+    if (segments.isEmpty) return [];
+
+    const int batchSize = 25;
+    final List<SrtSegment> translated = List<SrtSegment>.from(segments);
+
+    for (int start = 0; start < segments.length; start += batchSize) {
+      final end = (start + batchSize).clamp(0, segments.length);
+      final batch = segments.sublist(start, end);
+
+      final payload = batch
+          .map(
+            (s) => {
+              'index': s.index,
+              'gender': s.gender.name,
+              'duration_ms': s.durationMs,
+              'text': s.originalText.isNotEmpty ? s.originalText : s.khmerText,
+            },
+          )
+          .toList();
+
+      final prompt = '''
+You are a professional Khmer movie & video dubbing script translator.
+Translate each item into natural, idiomatic, spoken Khmer (ភាសាខ្មែរនិយាយធម្មជាតិ) suitable for voice dubbing.
+RULES:
+1. Keep each Khmer line concise so it can be spoken comfortably within its `duration_ms` (1–3 seconds).
+2. Respect the speaker `gender` ("male" / "female") for natural Khmer pronouns and tone.
+3. Preserve exact `index` values. Do NOT merge or drop items.
+4. Return ONLY a strict JSON array:
+[{"index": 1, "khmer": "អត្ថបទបកប្រែជាភាសាខ្មែរ"}]
+
+Input JSON:
+${jsonEncode(payload)}
+''';
+
+      final body = {
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+            ],
+          },
+        ],
+        'generationConfig': {
+          'temperature': 0.25,
+          'responseMimeType': 'application/json',
+        },
+      };
+
+      final rawText = await generateContentWithFailover(
+        keys: keys,
+        autoSwitchKey: autoSwitchKey,
+        requestBody: body,
+        onKeysUpdated: onKeysUpdated,
+      );
+
+      final items = _extractJsonList(rawText);
+      final Map<int, String> khmerByIndex = {};
+      for (final item in items) {
+        final idx = (item['index'] as num?)?.toInt();
+        final khmer =
+            (item['khmer'] as String? ?? item['text'] as String? ?? '').trim();
+        if (idx != null && khmer.isNotEmpty) {
+          khmerByIndex[idx] = khmer;
+        }
+      }
+
+      for (int i = start; i < end; i++) {
+        final seg = translated[i];
+        final khmer = khmerByIndex[seg.index];
+        if (khmer != null && khmer.isNotEmpty) {
+          translated[i] = seg.copyWith(
+            khmerText: khmer,
+            clearTtsAudioPath: true,
+          );
+        }
+      }
+
+      onProgress?.call(end, segments.length);
+    }
+
+    return translated;
+  }
+
+  List<Map<String, dynamic>> _extractJsonList(String rawText) {
+    var cleaned = rawText.trim();
+    // Strip markdown code fences if model wraps JSON.
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned
+          .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
+          .replaceFirst(RegExp(r'\s*```$'), '')
+          .trim();
+    }
+
+    final startIdx = cleaned.indexOf('[');
+    final endIdx = cleaned.lastIndexOf(']');
+    if (startIdx >= 0 && endIdx > startIdx) {
+      cleaned = cleaned.substring(startIdx, endIdx + 1);
+    }
+
+    final decoded = jsonDecode(cleaned);
+    if (decoded is List) {
+      return decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    throw Exception('ទម្រង់ JSON ពី Gemini មិនត្រឹមត្រូវ');
+  }
+}

@@ -1,0 +1,256 @@
+import 'srt_segment.dart';
+
+enum ProjectStatus {
+  pending,
+  processing,
+  completed,
+  failed;
+
+  String get khmerLabel {
+    switch (this) {
+      case ProjectStatus.pending:
+        return 'រង់ចាំបកប្រែ';
+      case ProjectStatus.processing:
+        return 'កំពុងដំណើរការ...';
+      case ProjectStatus.completed:
+        return 'រួចរាល់ 100%';
+      case ProjectStatus.failed:
+        return 'មានបញ្ហា';
+    }
+  }
+}
+
+enum ExportFormat {
+  hd1080,
+  hd720,
+  original,
+  srtOnly;
+
+  String get title {
+    switch (this) {
+      case ExportFormat.hd1080:
+        return '1080p H.264 (Full HD)';
+      case ExportFormat.hd720:
+        return '720p H.264 (HD)';
+      case ExportFormat.original:
+        return 'Original Video';
+      case ExportFormat.srtOnly:
+        return 'Export SRT';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case ExportFormat.hd1080:
+        return '1080p H.264';
+      case ExportFormat.hd720:
+        return '720p H.264';
+      case ExportFormat.original:
+        return 'Original Video';
+      case ExportFormat.srtOnly:
+        return 'Export SRT';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case ExportFormat.hd1080:
+        return 'ច្បាស់កម្រិតខ្ពស់ 1080p • ត្រូវគ្នាគ្រប់ទូរស័ព្ទ (libx264)';
+      case ExportFormat.hd720:
+        return 'ទំហំតូច នាំចេញលឿន 720p • H.264 (libx264)';
+      case ExportFormat.original:
+        return 'រក្សាទំហំដើម (បើ H.265 នឹងបម្លែងជា H.264 ស្វ័យប្រវត្តិ)';
+      case ExportFormat.srtOnly:
+        return 'រក្សាទុកតែឯកសារអក្សររត់ខ្មែរ (.srt)';
+    }
+  }
+}
+
+class VideoProject {
+  final String id;
+  final String title;
+  final String videoPath;
+  final String? thumbnailPath;
+  final String? exportedVideoPath;
+  final String? exportedSrtPath;
+  final String sourceCodec;
+  final int width;
+  final int height;
+  final int durationMs;
+  final ProjectStatus status;
+  final double progress;
+  final String? statusMessage;
+  final List<SrtSegment> segments;
+  final bool removeOriginalVoice;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const VideoProject({
+    required this.id,
+    required this.title,
+    required this.videoPath,
+    this.thumbnailPath,
+    this.exportedVideoPath,
+    this.exportedSrtPath,
+    this.sourceCodec = 'h264',
+    this.width = 1920,
+    this.height = 1080,
+    this.durationMs = 0,
+    this.status = ProjectStatus.pending,
+    this.progress = 0.0,
+    this.statusMessage,
+    this.segments = const [],
+    this.removeOriginalVoice = true,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  /// True when the original video uses HEVC / H.265 and must be transcoded to H.264.
+  bool get isHevc {
+    final c = sourceCodec.toLowerCase();
+    return c.contains('hevc') ||
+        c.contains('h265') ||
+        c.contains('265') ||
+        c.contains('hev1') ||
+        c.contains('hvc1');
+  }
+
+  bool get isCompleted => status == ProjectStatus.completed;
+
+  bool get hasTranslatedSegments =>
+      segments.isNotEmpty &&
+      segments.any((s) => s.khmerText.trim().isNotEmpty);
+
+  bool get hasGeneratedVoices =>
+      segments.isNotEmpty &&
+      segments.any((s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty);
+
+  String get resolutionTag {
+    final maxDim = width > height ? height : width;
+    if (maxDim >= 2160) return '4K';
+    if (maxDim >= 1080) return '1080p';
+    if (maxDim >= 720) return '720p';
+    if (maxDim > 0) return '${maxDim}p';
+    return 'HD';
+  }
+
+  String get codecBadge {
+    if (isHevc) {
+      return 'H.265 -> H.264';
+    }
+    final normalized = sourceCodec.toLowerCase();
+    if (normalized.contains('264') || normalized.contains('avc')) {
+      return '$resolutionTag H.264';
+    }
+    return '$resolutionTag ${sourceCodec.toUpperCase()}';
+  }
+
+  String get formattedDuration {
+    if (durationMs <= 0) return '00:00';
+    final totalSeconds = durationMs ~/ 1000;
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    if (hours > 0) {
+      return '${hours.toString().padLeft(2, '0')}:'
+          '${minutes.toString().padLeft(2, '0')}:'
+          '${seconds.toString().padLeft(2, '0')}';
+    }
+    return '${minutes.toString().padLeft(2, '0')}:'
+        '${seconds.toString().padLeft(2, '0')}';
+  }
+
+  VideoProject copyWith({
+    String? id,
+    String? title,
+    String? videoPath,
+    String? thumbnailPath,
+    String? exportedVideoPath,
+    String? exportedSrtPath,
+    String? sourceCodec,
+    int? width,
+    int? height,
+    int? durationMs,
+    ProjectStatus? status,
+    double? progress,
+    String? statusMessage,
+    bool clearStatusMessage = false,
+    List<SrtSegment>? segments,
+    bool? removeOriginalVoice,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) {
+    return VideoProject(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      videoPath: videoPath ?? this.videoPath,
+      thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      exportedVideoPath: exportedVideoPath ?? this.exportedVideoPath,
+      exportedSrtPath: exportedSrtPath ?? this.exportedSrtPath,
+      sourceCodec: sourceCodec ?? this.sourceCodec,
+      width: width ?? this.width,
+      height: height ?? this.height,
+      durationMs: durationMs ?? this.durationMs,
+      status: status ?? this.status,
+      progress: progress ?? this.progress,
+      statusMessage:
+          clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
+      segments: segments ?? this.segments,
+      removeOriginalVoice: removeOriginalVoice ?? this.removeOriginalVoice,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? DateTime.now(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'videoPath': videoPath,
+        'thumbnailPath': thumbnailPath,
+        'exportedVideoPath': exportedVideoPath,
+        'exportedSrtPath': exportedSrtPath,
+        'sourceCodec': sourceCodec,
+        'width': width,
+        'height': height,
+        'durationMs': durationMs,
+        'status': status.name,
+        'progress': progress,
+        'statusMessage': statusMessage,
+        'segments': segments.map((s) => s.toJson()).toList(),
+        'removeOriginalVoice': removeOriginalVoice,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory VideoProject.fromJson(Map<String, dynamic> json) {
+    final statusStr = json['status'] as String? ?? 'pending';
+    final status = ProjectStatus.values.firstWhere(
+      (e) => e.name == statusStr,
+      orElse: () => ProjectStatus.pending,
+    );
+    final rawSegments = json['segments'] as List<dynamic>? ?? const [];
+    return VideoProject(
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? 'Untitled Video',
+      videoPath: json['videoPath'] as String? ?? '',
+      thumbnailPath: json['thumbnailPath'] as String?,
+      exportedVideoPath: json['exportedVideoPath'] as String?,
+      exportedSrtPath: json['exportedSrtPath'] as String?,
+      sourceCodec: json['sourceCodec'] as String? ?? 'h264',
+      width: (json['width'] as num?)?.toInt() ?? 1920,
+      height: (json['height'] as num?)?.toInt() ?? 1080,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      status: status,
+      progress: (json['progress'] as num?)?.toDouble() ?? 0.0,
+      statusMessage: json['statusMessage'] as String?,
+      segments: rawSegments
+          .map((e) => SrtSegment.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+      removeOriginalVoice: json['removeOriginalVoice'] as bool? ?? true,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+          DateTime.now(),
+      updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
+          DateTime.now(),
+    );
+  }
+}

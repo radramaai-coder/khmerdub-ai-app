@@ -1,0 +1,179 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/srt_segment.dart';
+
+/// Offline Gender AI classifier (`[ប្រុស]` vs `[ស្រី]`).
+///
+/// Uses fundamental frequency (F0) autocorrelation analysis over voiced speech
+/// frames from 16kHz 16-bit mono PCM WAV audio. Male speech typically centers
+/// around 85–165 Hz while female speech centers around 170–310 Hz.
+class GenderAiService {
+  static const int _sampleRate = 16000;
+  static const double _femalePitchThresholdHz = 168.0;
+
+  /// Returns the local directory reserved for optional custom Gender AI ONNX weights.
+  Future<Directory> getModelDirectory() async {
+    final docDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docDir.path, 'models', 'gender_ai'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// Checks whether an optional ONNX gender classifier file is installed locally.
+  Future<({bool hasCustomOnnx, int sizeBytes, String? path})> inspectModel() async {
+    final dir = await getModelDirectory();
+    if (!await dir.exists()) {
+      return (hasCustomOnnx: false, sizeBytes: 0, path: null);
+    }
+    int totalBytes = 0;
+    String? onnxPath;
+    await for (final entity in dir.list(recursive: true)) {
+      if (entity is File) {
+        final len = await entity.length();
+        totalBytes += len;
+        if (entity.path.toLowerCase().endsWith('.onnx')) {
+          onnxPath = entity.path;
+        }
+      }
+    }
+    return (
+      hasCustomOnnx: onnxPath != null,
+      sizeBytes: totalBytes,
+      path: onnxPath,
+    );
+  }
+
+  /// Classifies speaker gender (`[ប្រុស]` / `[ស្រី]`) for every SRT segment
+  /// using the extracted 16kHz mono PCM WAV file.
+  Future<List<SrtSegment>> detectGendersForSegments({
+    required String wav16kPath,
+    required List<SrtSegment> segments,
+  }) async {
+    if (segments.isEmpty) return [];
+    final file = File(wav16kPath);
+    if (!await file.exists()) {
+      return segments;
+    }
+
+    final bytes = await file.readAsBytes();
+    final pcmSamples = _extractPcm16Samples(bytes);
+    if (pcmSamples.isEmpty) return segments;
+
+    final List<SrtSegment> updated = [];
+    for (final seg in segments) {
+      final startSample =
+          ((seg.startMs / 1000.0) * _sampleRate).round().clamp(0, pcmSamples.length);
+      final endSample = ((seg.endMs / 1000.0) * _sampleRate)
+          .round()
+          .clamp(startSample, pcmSamples.length);
+
+      if (endSample - startSample < 800) {
+        updated.add(seg);
+        continue;
+      }
+
+      final slice = pcmSamples.sublist(startSample, endSample);
+      final estimatedF0 = estimateMedianF0Hz(slice, sampleRate: _sampleRate);
+      if (estimatedF0 == null) {
+        updated.add(seg);
+        continue;
+      }
+
+      final detected = estimatedF0 >= _femalePitchThresholdHz
+          ? SpeakerGender.female
+          : SpeakerGender.male;
+      updated.add(seg.copyWith(gender: detected));
+    }
+
+    return updated;
+  }
+
+  /// Pure-Dart median F0 estimator (Hz) over voiced 30ms frames using normalized
+  /// autocorrelation. Returns null if the slice contains no voiced speech.
+  static double? estimateMedianF0Hz(
+    List<double> samples, {
+    int sampleRate = 16000,
+  }) {
+    const int frameSize = 480; // 30ms @ 16kHz
+    const int hopSize = 240; // 15ms hop
+    final int minLag = (sampleRate / 340).floor(); // 340 Hz upper bound
+    final int maxLag = (sampleRate / 75).ceil(); // 75 Hz lower bound
+
+    if (samples.length < frameSize) return null;
+
+    final List<double> f0Frames = [];
+    for (int offset = 0; offset + frameSize <= samples.length; offset += hopSize) {
+      double energy = 0.0;
+      for (int i = 0; i < frameSize; i++) {
+        final v = samples[offset + i];
+        energy += v * v;
+      }
+      final rms = math.sqrt(energy / frameSize);
+      if (rms < 0.015) continue; // Skip silence / unvoiced noise
+
+      double bestCorr = 0.0;
+      int bestLag = -1;
+
+      for (int lag = minLag; lag <= maxLag && lag < frameSize; lag++) {
+        double num = 0.0;
+        double den1 = 0.0;
+        double den2 = 0.0;
+        final limit = frameSize - lag;
+        for (int i = 0; i < limit; i++) {
+          final a = samples[offset + i];
+          final b = samples[offset + i + lag];
+          num += a * b;
+          den1 += a * a;
+          den2 += b * b;
+        }
+        final denom = math.sqrt(den1 * den2);
+        if (denom <= 1e-9) continue;
+        final corr = num / denom;
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestLag = lag;
+        }
+      }
+
+      if (bestLag > 0 && bestCorr >= 0.45) {
+        f0Frames.add(sampleRate / bestLag);
+      }
+    }
+
+    if (f0Frames.isEmpty) return null;
+    f0Frames.sort();
+    return f0Frames[f0Frames.length ~/ 2];
+  }
+
+  static List<double> _extractPcm16Samples(Uint8List wavBytes) {
+    if (wavBytes.length < 44) return const [];
+    // Locate the 'data' chunk header safely (supports extended WAV headers).
+    int dataOffset = 44;
+    for (int i = 12; i + 8 < wavBytes.length; i++) {
+      if (wavBytes[i] == 0x64 && // d
+          wavBytes[i + 1] == 0x61 && // a
+          wavBytes[i + 2] == 0x74 && // t
+          wavBytes[i + 3] == 0x61) {
+        // a
+        dataOffset = i + 8;
+        break;
+      }
+    }
+    if (dataOffset >= wavBytes.length) return const [];
+
+    final byteData = ByteData.sublistView(wavBytes, dataOffset);
+    final numSamples = (wavBytes.length - dataOffset) ~/ 2;
+    final samples = List<double>.filled(numSamples, 0.0);
+    for (int i = 0; i < numSamples; i++) {
+      samples[i] = byteData.getInt16(i * 2, Endian.little) / 32768.0;
+    }
+    return samples;
+  }
+}

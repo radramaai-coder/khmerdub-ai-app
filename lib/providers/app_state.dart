@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:ffmpeg_kit_flutter_new_min_gpl/ffmpeg_kit.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -99,6 +100,8 @@ class AppState extends ChangeNotifier {
 
   bool _isExportingVideo = false;
   bool get isExportingVideo => _isExportingVideo;
+
+  bool _editorCancelRequested = false;
 
   String _editorStatusText = '';
   String get editorStatusText => _editorStatusText;
@@ -357,6 +360,171 @@ class AppState extends ChangeNotifier {
     _replaceProject(proj.copyWith(removeOriginalVoice: value));
   }
 
+  /// Cancels any active Editor pipeline (Translate, TTS, or Export) immediately.
+  void cancelEditorOperation() {
+    if (!_isTranslatingPipeline && !_isGeneratingVoices && !_isExportingVideo) {
+      return;
+    }
+    _editorCancelRequested = true;
+    _editorStatusText = 'បានបោះបង់ដំណើរការ';
+    unawaited(FFmpegKit.cancel());
+    notifyListeners();
+  }
+
+  /// Smart Refresh for Button 1 («១. បកប្រែរឿង»):
+  /// - If there was a failure OR any lines are missing Khmer text -> resumes
+  ///   strictly from the exact failed step / untranslated lines!
+  /// - If already 100% translated -> clears Khmer text (keeping WAV & Transcribe
+  ///   & Gender checkpoints) and re-translates cleanly so user gets fresh Khmer!
+  Future<void> refreshEditorTranslateStory() async {
+    final proj = activeProject;
+    if (proj == null) {
+      throw Exception('សូមជ្រើសរើសវីដេអូជាមុនសិន');
+    }
+    if (_isTranslatingPipeline || _isGeneratingVoices || _isExportingVideo) {
+      return;
+    }
+
+    final hasUntranslated = proj.segments.any(
+      (s) => s.originalText.trim().isNotEmpty && s.khmerText.trim().isEmpty,
+    );
+    final hasFailedStep = proj.checkpoint.lastFailedStep != null;
+
+    if (!hasUntranslated && !hasFailedStep && proj.segments.isNotEmpty) {
+      // Already complete: refresh Gemini translation cleanly while keeping timestamps & gender.
+      final resetSegs = proj.segments
+          .map((s) => s.copyWith(khmerText: '', clearTtsAudioPath: true, clearError: true))
+          .toList();
+      _replaceProject(
+        proj.copyWith(
+          segments: resetSegs,
+          checkpoint: proj.checkpoint.copyWith(
+            translateCompleted: false,
+            completedTtsSegmentIds: const [],
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        ),
+      );
+    }
+    await runEditorTranslateStoryPipeline();
+  }
+
+  /// Smart Refresh for Button 2 («២. បង្កើតសំឡេង»):
+  /// - If any lines failed or lack Edge TTS audio -> synthesizes ONLY those
+  ///   missing/failed lines (checkpoint resume)!
+  /// - If all lines already succeeded -> resets TTS paths on this project and
+  ///   regenerates fresh Edge TTS voices cleanly!
+  Future<void> refreshEditorGenerateVoices() async {
+    final proj = activeProject;
+    if (proj == null || proj.segments.isEmpty) {
+      throw Exception('សូមចុច «១. បកប្រែរឿង» ជាមុនសិន');
+    }
+    if (_isTranslatingPipeline || _isGeneratingVoices || _isExportingVideo) {
+      return;
+    }
+
+    final hasPendingOrFailed = proj.segments.any(
+      (s) =>
+          s.displayText.trim().isNotEmpty &&
+          (s.errorMessage != null ||
+              s.ttsAudioPath == null ||
+              s.ttsAudioPath!.isEmpty ||
+              !File(s.ttsAudioPath!).existsSync()),
+    );
+
+    if (!hasPendingOrFailed) {
+      // All lines already have audio -> regenerate cleanly.
+      final resetSegs = proj.segments
+          .map((s) => s.copyWith(clearTtsAudioPath: true, clearError: true))
+          .toList();
+      _replaceProject(
+        proj.copyWith(
+          segments: resetSegs,
+          checkpoint: proj.checkpoint.copyWith(
+            completedTtsSegmentIds: const [],
+            exportCompleted: false,
+            clearLastFailedStep: true,
+            clearLastError: true,
+          ),
+        ),
+      );
+    } else {
+      // Clear error flags on failed lines only so checkpoint skips all succeeded lines!
+      final cleanedSegs = proj.segments
+          .map((s) => s.errorMessage != null ? s.copyWith(clearError: true) : s)
+          .toList();
+      _replaceProject(proj.copyWith(segments: cleanedSegs));
+    }
+    await runEditorGenerateVoices();
+  }
+
+  /// Retries Edge TTS synthesis for a single failed SRT segment directly.
+  Future<void> retrySingleSegmentTts(String segmentId) async {
+    final proj = activeProject;
+    if (proj == null) return;
+    final idx = proj.segments.indexWhere((s) => s.id == segmentId);
+    if (idx < 0) return;
+
+    final seg = proj.segments[idx];
+    final text = seg.displayText.trim();
+    if (text.isEmpty) return;
+
+    final voiceId = seg.gender == SpeakerGender.female
+        ? _settings.femaleVoice
+        : _settings.maleVoice;
+
+    final loadingSegs = List<SrtSegment>.from(proj.segments);
+    loadingSegs[idx] = seg.copyWith(isGeneratingTts: true, clearError: true);
+    _replaceProject(proj.copyWith(segments: loadingSegs));
+
+    try {
+      final audioPath = await RetryHelper.runWithAutoRetry(
+        (_) => edgeTtsService.synthesizePhrase(
+          text: text,
+          voiceOptionId: voiceId,
+          speed: seg.speed,
+          maxRetries: 2,
+        ),
+        maxRetries: 1,
+        initialDelay: const Duration(milliseconds: 1500),
+      );
+      final currentProj = activeProject ?? proj;
+      final doneSegs = List<SrtSegment>.from(currentProj.segments);
+      final latestIdx = doneSegs.indexWhere((s) => s.id == segmentId);
+      if (latestIdx >= 0) {
+        doneSegs[latestIdx] = doneSegs[latestIdx].copyWith(
+          ttsAudioPath: audioPath,
+          isGeneratingTts: false,
+          clearError: true,
+        );
+      }
+      final completedIds =
+          Set<String>.from(currentProj.checkpoint.completedTtsSegmentIds)
+            ..add(segmentId);
+      _replaceProject(
+        currentProj.copyWith(
+          segments: doneSegs,
+          checkpoint: currentProj.checkpoint.copyWith(
+            completedTtsSegmentIds: completedIds.toList(),
+          ),
+        ),
+      );
+    } catch (e) {
+      final currentProj = activeProject ?? proj;
+      final errSegs = List<SrtSegment>.from(currentProj.segments);
+      final latestIdx = errSegs.indexWhere((s) => s.id == segmentId);
+      if (latestIdx >= 0) {
+        errSegs[latestIdx] = errSegs[latestIdx].copyWith(
+          isGeneratingTts: false,
+          errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        );
+      }
+      _replaceProject(currentProj.copyWith(segments: errSegs));
+      rethrow;
+    }
+  }
+
   /// Button 1 («១. បកប្រែរឿង»):
   /// Runs with Android Foreground Service, 2x Auto-Retry, and strict checkpoint
   /// resume (never re-runs completed Audio Extract / Transcribe / Gender / Translate).
@@ -368,6 +536,7 @@ class AppState extends ChangeNotifier {
     if (_isTranslatingPipeline || _isGeneratingVoices) return;
 
     _isTranslatingPipeline = true;
+    _editorCancelRequested = false;
     _editorErrorMessage = null;
     _editorProgress = 0.05;
     _editorStatusText = 'ជំហាន ១/៣៖ កំពុងចាប់ផ្តើមបកប្រែរឿង...';
@@ -381,6 +550,7 @@ class AppState extends ChangeNotifier {
     try {
       final updated = await _executeTranslatePipelineWithCheckpoints(
         proj,
+        isCancelled: () => _editorCancelRequested,
         onStatus: (progress, status) {
           _editorProgress = progress;
           _editorStatusText = status;
@@ -395,14 +565,20 @@ class AppState extends ChangeNotifier {
       );
       _replaceProject(updated);
       _editorProgress = 1.0;
-      _editorStatusText = 'បកប្រែរឿងរួចរាល់ (${updated.segments.length} ឃ្លា)';
+      _editorStatusText = 'បកប្រែរឿងរួចរាល់ 100% (${updated.segments.length} ឃ្លា)';
     } catch (e) {
+      if (_editorCancelRequested) {
+        _editorErrorMessage = null;
+        _editorStatusText = 'បានបោះបង់ការបកប្រែ (រក្សា Checkpoint រួចហើយ)';
+        return;
+      }
       final cleanMsg = e.toString().replaceFirst('Exception: ', '');
       _editorErrorMessage = cleanMsg;
-      _editorStatusText = 'បកប្រែរឿងបរាជ័យ';
+      _editorStatusText = 'បកប្រែរឿងមានបញ្ហា (ចុច Refresh ដើម្បីបន្តពីចំណុចមានបញ្ហា)';
       rethrow;
     } finally {
       _isTranslatingPipeline = false;
+      _editorCancelRequested = false;
       await backgroundTaskService.endJob();
       notifyListeners();
     }
@@ -429,7 +605,7 @@ class AppState extends ChangeNotifier {
           (_) => ffmpegService.extractAudioWav16k(project.videoPath, project.id),
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>
-              onStatus(0.08, 'ស្រង់សំឡេង WAV សាកល្បងឡើងវិញ ($n/$max)...'),
+              onStatus(0.08, 'កំពុង Refresh ស្វ័យប្រវត្តិ WAV ($n/$max)...'),
         );
         project = project.copyWith(
           checkpoint: project.checkpoint.copyWith(
@@ -451,6 +627,10 @@ class AppState extends ChangeNotifier {
         );
         throw PipelineStepException(PipelineStep.audioExtract, msg);
       }
+    }
+
+    if (isCancelled?.call() == true) {
+      throw Exception('បានបោះបង់ដំណើរការ');
     }
 
     // ── STEP B: Transcribe (skip if checkpoint transcribeCompleted && segments exist) ──
@@ -481,7 +661,7 @@ class AppState extends ChangeNotifier {
           },
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>
-              onStatus(0.20, 'Transcribe សាកល្បងឡើងវិញ ($n/$max)...'),
+              onStatus(0.20, 'កំពុង Refresh ស្វ័យប្រវត្តិ Transcribe ($n/$max)...'),
         );
 
         if (segments.isEmpty) {
@@ -511,6 +691,10 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    if (isCancelled?.call() == true) {
+      throw Exception('បានបោះបង់ដំណើរការ');
+    }
+
     // ── STEP C: Offline Gender AI in Isolate (skip if already completed) ──
     if (project.checkpoint.genderCompleted && project.segments.isNotEmpty) {
       onStatus(0.55, 'រំលង Gender AI (មាន Checkpoint រួចហើយ)');
@@ -524,7 +708,7 @@ class AppState extends ChangeNotifier {
           ),
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>
-              onStatus(0.48, 'Gender AI សាកល្បងឡើងវិញ ($n/$max)...'),
+              onStatus(0.48, 'កំពុង Refresh ស្វ័យប្រវត្តិ Gender AI ($n/$max)...'),
         );
         project = project.copyWith(
           segments: gendered,
@@ -549,9 +733,14 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    // ── STEP D: Batched Gemini Translate (skip already-translated lines!) ──
-    final hasUntranslated =
-        project.segments.any((s) => s.khmerText.trim().isEmpty);
+    if (isCancelled?.call() == true) {
+      throw Exception('បានបោះបង់ដំណើរការ');
+    }
+
+    // ── STEP D: Batched Gemini Translate (guarantees 100% of spoken lines translated!) ──
+    final hasUntranslated = project.segments.any(
+      (s) => s.originalText.trim().isNotEmpty && s.khmerText.trim().isEmpty,
+    );
     if (project.checkpoint.translateCompleted && !hasUntranslated) {
       onStatus(0.96, 'រំលងការបកប្រែ (បានបកប្រែរួច ${project.segments.length} ឃ្លា)');
     } else {
@@ -580,7 +769,7 @@ class AppState extends ChangeNotifier {
           isCancelled: isCancelled,
           onRetry: (n, max, _) => onStatus(
             0.65,
-            'Gemini Translate សាកល្បងឡើងវិញ ($n/$max) ពីចំណុចដែលនៅសល់...',
+            'កំពុង Refresh ស្វ័យប្រវត្តិបកប្រែឃ្លានៅសល់ ($n/$max)...',
           ),
         );
 
@@ -588,7 +777,7 @@ class AppState extends ChangeNotifier {
           segments: translated,
           status: ProjectStatus.pending,
           progress: 0.5,
-          statusMessage: 'បកប្រែរួច ${translated.length} ឃ្លា',
+          statusMessage: 'បកប្រែរួច 100% (${translated.length} ឃ្លា)',
           checkpoint: project.checkpoint.copyWith(
             translateCompleted: true,
             clearLastFailedStep: true,
@@ -601,6 +790,7 @@ class AppState extends ChangeNotifier {
         _replaceProject(
           project.copyWith(
             checkpoint: project.checkpoint.copyWith(
+              translateCompleted: false,
               lastFailedStep: PipelineStep.translate,
               lastError: msg,
             ),
@@ -614,8 +804,9 @@ class AppState extends ChangeNotifier {
   }
 
   /// Button 2 («២. បង្កើតសំឡេង»):
-  /// Runs Edge TTS keep-alive parallel pool (2–3 concurrent) inside Foreground
-  /// Service, skipping already-synthesized lines (checkpoint resume).
+  /// Runs Edge TTS parallel pool inside Foreground Service, automatically
+  /// refreshes any failed lines before surfacing an error, and skips
+  /// already-synthesized lines (checkpoint resume).
   Future<void> runEditorGenerateVoices() async {
     final proj = activeProject;
     if (proj == null || proj.segments.isEmpty) {
@@ -624,10 +815,11 @@ class AppState extends ChangeNotifier {
     if (_isGeneratingVoices || _isTranslatingPipeline) return;
 
     _isGeneratingVoices = true;
+    _editorCancelRequested = false;
     _editorErrorMessage = null;
     _editorProgress = 0.05;
     _editorStatusText =
-        'កំពុងបង្កើតសំឡេង Edge TTS (${_settings.parallelTtsConcurrency} Keep-Alive)...';
+        'កំពុងបង្កើតសំឡេង Edge TTS (Piseth / Sreymom)...';
     notifyListeners();
 
     await backgroundTaskService.beginJob(
@@ -638,14 +830,19 @@ class AppState extends ChangeNotifier {
     try {
       final updatedProj = await _executeTtsWithCheckpoints(
         proj,
+        isCancelled: () => _editorCancelRequested,
+        onStatusMessage: (msg) {
+          _editorStatusText = msg;
+          notifyListeners();
+        },
         onProgress: (done, total, seg) {
           _editorProgress = total > 0 ? done / total : 1.0;
-          _editorStatusText = 'Parallel TTS: $done/$total ឃ្លា';
+          _editorStatusText = 'Edge TTS: $done/$total ឃ្លា';
           notifyListeners();
           unawaited(
             backgroundTaskService.updateJob(
-              title: 'KhmerDub AI • Parallel TTS',
-              text: 'Parallel TTS: $done/$total ឃ្លា',
+              title: 'KhmerDub AI • Edge TTS',
+              text: 'Edge TTS: $done/$total ឃ្លា',
             ),
           );
         },
@@ -653,60 +850,120 @@ class AppState extends ChangeNotifier {
 
       _replaceProject(updatedProj);
       _editorProgress = 1.0;
-      _editorStatusText = 'បង្កើតសំឡេងរួចរាល់ 100%';
+      _editorStatusText = 'បង្កើតសំឡេង Edge TTS រួចរាល់ 100%';
       unawaited(refreshTtsCacheSize());
     } catch (e) {
+      if (_editorCancelRequested) {
+        _editorErrorMessage = null;
+        _editorStatusText = 'បានបោះបង់ការបង្កើតសំឡេង (រក្សា Checkpoint រួចហើយ)';
+        return;
+      }
       final msg = e.toString().replaceFirst('Exception: ', '');
       _editorErrorMessage = msg;
-      _editorStatusText = 'បង្កើតសំឡេងមានបញ្ហា (អាចចុចសាកល្បងឡើងវិញដើម្បីបន្តពីឃ្លានៅសល់)';
+      _editorStatusText = 'បង្កើតសំឡេងមានបញ្ហា (ចុច Refresh ដើម្បីបន្តពីឃ្លាដែលខ្វះ)';
       rethrow;
     } finally {
       _isGeneratingVoices = false;
+      _editorCancelRequested = false;
       await backgroundTaskService.endJob();
       notifyListeners();
     }
   }
 
+  /// Synthesizes all pending SRT lines via Edge TTS and automatically performs
+  /// up to 2 Auto-Refresh recovery passes (cooldown + reduced concurrency 2 -> 1)
+  /// strictly on any failed lines BEFORE marking the job failed!
   Future<VideoProject> _executeTtsWithCheckpoints(
     VideoProject initialProject, {
     bool Function()? isCancelled,
+    void Function(String status)? onStatusMessage,
     void Function(int done, int total, SrtSegment updated)? onProgress,
   }) async {
     var project = initialProject;
     final completedIds = Set<String>.from(project.checkpoint.completedTtsSegmentIds);
 
-    final updatedSegments = await edgeTtsService.synthesizeBatchParallel(
-      segments: project.segments,
-      maleVoice: _settings.maleVoice,
-      femaleVoice: _settings.femaleVoice,
+    Future<List<SrtSegment>> runSinglePass(
+      List<SrtSegment> inputSegs, {
+      required int concurrency,
+    }) {
+      return edgeTtsService.synthesizeBatchParallel(
+        segments: inputSegs,
+        maleVoice: _settings.maleVoice,
+        femaleVoice: _settings.femaleVoice,
+        concurrency: concurrency,
+        geminiKeys: _settings.geminiKeys,
+        autoSwitchKey: _settings.autoSwitchKey,
+        onKeysUpdated: _handleGeminiKeysUpdated,
+        isCancelled: isCancelled,
+        onSegmentDone: (done, total, seg) {
+          if (seg.ttsAudioPath != null && seg.ttsAudioPath!.isNotEmpty) {
+            completedIds.add(seg.id);
+          }
+          final nextSegs = List<SrtSegment>.from(project.segments);
+          final segIdx = nextSegs.indexWhere((s) => s.id == seg.id);
+          if (segIdx >= 0) {
+            nextSegs[segIdx] = seg;
+          }
+          project = project.copyWith(
+            segments: nextSegs,
+            checkpoint: project.checkpoint.copyWith(
+              completedTtsSegmentIds: completedIds.toList(),
+            ),
+          );
+          _replaceProject(project);
+          onProgress?.call(done, total, seg);
+        },
+      );
+    }
+
+    // Main parallel pass
+    var updatedSegments = await runSinglePass(
+      project.segments,
       concurrency: _settings.parallelTtsConcurrency,
-      geminiKeys: _settings.geminiKeys,
-      autoSwitchKey: _settings.autoSwitchKey,
-      onKeysUpdated: _handleGeminiKeysUpdated,
-      isCancelled: isCancelled,
-      onSegmentDone: (done, total, seg) {
-        if (seg.ttsAudioPath != null && seg.ttsAudioPath!.isNotEmpty) {
-          completedIds.add(seg.id);
-        }
-        final nextSegs = List<SrtSegment>.from(project.segments);
-        final segIdx = nextSegs.indexWhere((s) => s.id == seg.id);
-        if (segIdx >= 0) {
-          nextSegs[segIdx] = seg;
-        }
-        project = project.copyWith(
-          segments: nextSegs,
-          checkpoint: project.checkpoint.copyWith(
-            completedTtsSegmentIds: completedIds.toList(),
-          ),
-        );
-        _replaceProject(project);
-        onProgress?.call(done, total, seg);
-      },
     );
 
-    final failedLines = updatedSegments
-        .where((s) => s.displayText.trim().isNotEmpty && s.errorMessage != null)
+    if (isCancelled?.call() == true) {
+      throw Exception('បានបោះបង់ដំណើរការ');
+    }
+
+    List<SrtSegment> findFailed(List<SrtSegment> segs) => segs
+        .where(
+          (s) =>
+              s.displayText.trim().isNotEmpty &&
+              (s.errorMessage != null ||
+                  s.ttsAudioPath == null ||
+                  s.ttsAudioPath!.isEmpty),
+        )
         .toList();
+
+    var failedLines = findFailed(updatedSegments);
+
+    // Automatic Refresh Recovery Passes (up to 2 passes!) BEFORE ever showing red error!
+    // Only retries the failed/missing lines with cooldown + lower concurrency (2 -> 1).
+    for (int autoPass = 1; autoPass <= 2 && failedLines.isNotEmpty; autoPass++) {
+      if (isCancelled?.call() == true) {
+        throw Exception('បានបោះបង់ដំណើរការ');
+      }
+      onStatusMessage?.call(
+        'កំពុង Refresh ស្វ័យប្រវត្តិ ${failedLines.length} ឃ្លាដែលមានបញ្ហា (ជុំ $autoPass/2)...',
+      );
+      await Future<void>.delayed(
+        Duration(milliseconds: autoPass == 1 ? 2200 : 3200),
+      );
+      if (isCancelled?.call() == true) {
+        throw Exception('បានបោះបង់ដំណើរការ');
+      }
+
+      final clearedForRetry = updatedSegments
+          .map((s) => s.errorMessage != null ? s.copyWith(clearError: true) : s)
+          .toList();
+      project = project.copyWith(segments: clearedForRetry);
+      updatedSegments = await runSinglePass(
+        clearedForRetry,
+        concurrency: autoPass == 1 ? 2 : 1,
+      );
+      failedLines = findFailed(updatedSegments);
+    }
 
     if (failedLines.isNotEmpty) {
       final firstErr = failedLines.first.errorMessage ?? 'Edge TTS error';
@@ -727,7 +984,7 @@ class AppState extends ChangeNotifier {
     return project.copyWith(
       segments: updatedSegments,
       progress: 0.85,
-      statusMessage: 'បង្កើតសំឡេងរួចរាល់',
+      statusMessage: 'បង្កើតសំឡេងរួចរាល់ 100%',
       checkpoint: project.checkpoint.copyWith(
         completedTtsSegmentIds: completedIds.toList(),
         clearLastFailedStep: true,
@@ -1111,6 +1368,29 @@ class AppState extends ChangeNotifier {
     await _runBatchForIndices(failedIndices);
   }
 
+  /// 1-tap Refresh on a SINGLE failed/cancelled episode card — resumes strictly
+  /// from its exact saved checkpoint (e.g. only failed TTS lines or failed step).
+  Future<void> retrySingleBatchItem(String projectId) async {
+    if (_isBatchRunning) return;
+    final idx = _batchQueue.indexWhere((q) => q.projectId == projectId);
+    if (idx < 0) return;
+    await _runBatchForIndices([idx]);
+  }
+
+  /// Clears and cancels the entire Batch queue when idle («បោះបង់ទាំងអស់»).
+  void cancelAndClearAllBatchQueue() {
+    if (_isBatchRunning) {
+      cancelAllBatch();
+      return;
+    }
+    _batchQueue.clear();
+    _selectedBatchProjectIds.clear();
+    _isBatchSelectMode = false;
+    _batchStatusMessage = '';
+    _batchOverallProgress = 0.0;
+    notifyListeners();
+  }
+
   Future<void> _runBatchForIndices(List<int> targetIndices) async {
     if (_isBatchRunning) return;
 
@@ -1198,7 +1478,7 @@ class AppState extends ChangeNotifier {
           await _waitIfBatchPaused();
           if (_batchCancelRequested) break;
 
-          // 4: Edge TTS (skips already-completed SRT lines from checkpoint!)
+          // 4: Edge TTS (skips already-completed SRT lines + auto-refreshes failed lines!)
           currentStep = PipelineStep.tts;
           updateItem(
             BatchStage.synthesizing,
@@ -1208,12 +1488,15 @@ class AppState extends ChangeNotifier {
           project = await _executeTtsWithCheckpoints(
             project,
             isCancelled: () => _batchCancelRequested,
+            onStatusMessage: (status) {
+              updateItem(BatchStage.synthesizing, 0.72, status);
+            },
             onProgress: (done, total, _) {
               final frac = total > 0 ? done / total : 1.0;
               updateItem(
                 BatchStage.synthesizing,
                 0.55 + frac * 0.25,
-                'Parallel TTS: $done/$total ឃ្លា',
+                'Edge TTS: $done/$total ឃ្លា',
               );
             },
           );
@@ -1257,7 +1540,7 @@ class AppState extends ChangeNotifier {
                 onRetry: (n, max, _) => updateItem(
                   BatchStage.exporting,
                   0.84,
-                  'Export សាកល្បងឡើងវិញ ($n/$max)...',
+                  'កំពុង Refresh ស្វ័យប្រវត្តិ Export ($n/$max)...',
                 ),
               );
             }
@@ -1287,6 +1570,18 @@ class AppState extends ChangeNotifier {
           _replaceProject(project);
           updateItem(BatchStage.completed, 1.0, 'រួចរាល់ 100%');
         } catch (e) {
+          if (_batchCancelRequested) {
+            if (qIndex < _batchQueue.length) {
+              _batchQueue[qIndex] = _batchQueue[qIndex].copyWith(
+                stage: BatchStage.cancelled,
+                progress: 0.0,
+                clearError: true,
+                clearFailedStep: true,
+              );
+            }
+            notifyListeners();
+            break;
+          }
           // Do NOT crash or stop the batch! Mark this episode red & continue to next episode.
           final failedStep =
               e is PipelineStepException ? e.step : currentStep;
@@ -1340,12 +1635,15 @@ class AppState extends ChangeNotifier {
     if (!_isBatchRunning) return;
     _batchCancelRequested = true;
     _isBatchPaused = false;
+    unawaited(FFmpegKit.cancel());
     for (int i = 0; i < _batchQueue.length; i++) {
       if (_batchQueue[i].stage != BatchStage.completed &&
           _batchQueue[i].stage != BatchStage.failed) {
         _batchQueue[i] = _batchQueue[i].copyWith(
           stage: BatchStage.cancelled,
           progress: 0.0,
+          clearError: true,
+          clearFailedStep: true,
         );
       }
     }

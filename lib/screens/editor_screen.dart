@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
 import '../providers/app_state.dart';
@@ -391,6 +392,20 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
+  Future<void> _runRefreshTranslateStory() async {
+    try {
+      await context.read<AppState>().refreshEditorTranslateStory();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
   Future<void> _runGenerateVoices() async {
     try {
       await context.read<AppState>().runEditorGenerateVoices();
@@ -402,6 +417,29 @@ class _EditorScreenState extends State<EditorScreen>
           backgroundColor: AppColors.danger,
         ),
       );
+    }
+  }
+
+  Future<void> _runRefreshGenerateVoices() async {
+    try {
+      await context.read<AppState>().refreshEditorGenerateVoices();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _runRetryFailedEditorStep(VideoProject project) async {
+    final failedStep = project.checkpoint.lastFailedStep;
+    if (failedStep == PipelineStep.tts) {
+      await _runRefreshGenerateVoices();
+    } else {
+      await _runRefreshTranslateStory();
     }
   }
 
@@ -792,17 +830,18 @@ class _EditorScreenState extends State<EditorScreen>
 
                     const SizedBox(height: 10),
 
-                    // Scrollable 2 Equal-Width Large Buttons (Grid 2 Columns)
+                    // Scrollable 2 Equal-Width Large Buttons (Grid 2 Columns) — each with a built-in Refresh button!
                     Row(
                       children: [
                         Expanded(
                           child: _EditorPrimaryActionButton(
                             title: '១. បកប្រែរឿង',
-                            subtitle: 'Transcribe → Gender AI → Gemini',
+                            subtitle: 'Transcribe → Gender → Gemini',
                             icon: Icons.translate_rounded,
                             isLoading: state.isTranslatingPipeline,
                             gradient: AppColors.primaryGradient,
                             onPressed: isBusy ? null : _runTranslateStory,
+                            onRefresh: isBusy ? null : _runRefreshTranslateStory,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -820,6 +859,9 @@ class _EditorScreenState extends State<EditorScreen>
                             onPressed: isBusy || project.segments.isEmpty
                                 ? null
                                 : _runGenerateVoices,
+                            onRefresh: isBusy || project.segments.isEmpty
+                                ? null
+                                : _runRefreshGenerateVoices,
                           ),
                         ),
                       ],
@@ -924,7 +966,7 @@ class _EditorScreenState extends State<EditorScreen>
                       ),
                     ],
 
-                    // Compact inline status / error indicator
+                    // Compact inline status / error indicator with Cancel All & 1-Tap Refresh
                     if (state.editorStatusText.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -993,7 +1035,7 @@ class _EditorScreenState extends State<EditorScreen>
                                     ),
                                   ),
                                 ),
-                                if (isBusy)
+                                if (isBusy) ...[
                                   Text(
                                     '${(state.editorProgress * 100).round()}%',
                                     style: const TextStyle(
@@ -1001,8 +1043,34 @@ class _EditorScreenState extends State<EditorScreen>
                                       fontWeight: FontWeight.w700,
                                       color: Color(0xFFA78BFA),
                                     ),
-                                  )
-                                else if (state.editorErrorMessage != null)
+                                  ),
+                                  const SizedBox(width: 8),
+                                  TextButton(
+                                    onPressed: state.cancelEditorOperation,
+                                    style: TextButton.styleFrom(
+                                      backgroundColor:
+                                          AppColors.danger.withValues(alpha: 0.16),
+                                      foregroundColor: const Color(0xFFFCA5A5),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'បោះបង់ទាំងអស់',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ] else if (state.editorErrorMessage != null)
                                   IconButton(
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(),
@@ -1023,6 +1091,34 @@ class _EditorScreenState extends State<EditorScreen>
                                   fontSize: 11,
                                   height: 1.35,
                                   color: Color(0xFFFCA5A5),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 36,
+                                child: FilledButton.icon(
+                                  onPressed: isBusy
+                                      ? null
+                                      : () => _runRetryFailedEditorStep(project),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppColors.danger,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(9),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text(
+                                    'Refresh • បន្តពីចំណុចមានបញ្ហា',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -1152,6 +1248,23 @@ class _EditorScreenState extends State<EditorScreen>
                     onToggleGender: () => state.toggleSegmentGender(seg.id),
                     onSpeedChanged: (val) =>
                         state.updateSegmentSpeed(seg.id, val),
+                    onRetryTap: seg.errorMessage != null
+                        ? () async {
+                            try {
+                              await state.retrySingleSegmentTts(seg.id);
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Refresh ឃ្លា #${seg.index} បរាជ័យ៖ $e',
+                                  ),
+                                  backgroundColor: AppColors.danger,
+                                ),
+                              );
+                            }
+                          }
+                        : null,
                     onPlayTap: () async {
                       try {
                         _stopPreviewDubAudio();
@@ -1428,6 +1541,7 @@ class _EditorPrimaryActionButton extends StatelessWidget {
   final bool isLoading;
   final Gradient gradient;
   final VoidCallback? onPressed;
+  final VoidCallback? onRefresh;
 
   const _EditorPrimaryActionButton({
     required this.title,
@@ -1436,6 +1550,7 @@ class _EditorPrimaryActionButton extends StatelessWidget {
     required this.isLoading,
     required this.gradient,
     required this.onPressed,
+    this.onRefresh,
   });
 
   @override
@@ -1458,59 +1573,94 @@ class _EditorPrimaryActionButton extends StatelessWidget {
                 ]
               : null,
         ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: onPressed,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (isLoading)
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      else
-                        Icon(icon, color: Colors.white, size: 18),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          title,
+        child: Row(
+          children: [
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(14),
+                  ),
+                  onTap: onPressed,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (isLoading)
+                              const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            else
+                              Icon(icon, color: Colors.white, size: 17),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                            fontSize: 9.8,
+                            color: Color(0xFFE2E8F0),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: Color(0xFFE2E8F0),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
+            if (onRefresh != null || !enabled)
+              Container(
+                width: 1,
+                height: 36,
+                color: Colors.white.withValues(alpha: 0.24),
+              ),
+            Tooltip(
+              message: 'Refresh $title',
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(14),
+                  ),
+                  onTap: onRefresh,
+                  child: SizedBox(
+                    width: 36,
+                    height: 66,
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      color: Colors.white.withValues(alpha: 0.95),
+                      size: 19,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1525,6 +1675,7 @@ class _SrtSegmentCard extends StatefulWidget {
   final ValueChanged<String> onTextChanged;
   final VoidCallback onToggleGender;
   final ValueChanged<double> onSpeedChanged;
+  final VoidCallback? onRetryTap;
   final VoidCallback onPlayTap;
 
   const _SrtSegmentCard({
@@ -1536,6 +1687,7 @@ class _SrtSegmentCard extends StatefulWidget {
     required this.onTextChanged,
     required this.onToggleGender,
     required this.onSpeedChanged,
+    this.onRetryTap,
     required this.onPlayTap,
   });
 
@@ -1571,13 +1723,16 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
   @override
   Widget build(BuildContext context) {
     final seg = widget.segment;
+    final hasError = seg.errorMessage != null && seg.errorMessage!.isNotEmpty;
     final isFemale = seg.gender == SpeakerGender.female;
     final genderColor =
         isFemale ? const Color(0xFFF472B6) : const Color(0xFF60A5FA);
 
-    final borderColor = widget.isActiveSynced
-        ? AppColors.primaryStart // Glowing #7C3AED border for active SRT line
-        : (widget.isPlayingAudio ? AppColors.success : AppColors.border);
+    final borderColor = hasError
+        ? AppColors.danger
+        : (widget.isActiveSynced
+            ? AppColors.primaryStart // Glowing #7C3AED border for active SRT line
+            : (widget.isPlayingAudio ? AppColors.success : AppColors.border));
 
     return GestureDetector(
       onTap: widget.onCardTap,
@@ -1585,13 +1740,15 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
         duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: widget.isActiveSynced
-              ? AppColors.primaryStart.withValues(alpha: 0.10)
-              : AppColors.cardSurface,
+          color: hasError
+              ? AppColors.danger.withValues(alpha: 0.08)
+              : (widget.isActiveSynced
+                  ? AppColors.primaryStart.withValues(alpha: 0.10)
+                  : AppColors.cardSurface),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: borderColor,
-            width: widget.isActiveSynced ? 2.0 : 1.0,
+            width: (widget.isActiveSynced || hasError) ? 2.0 : 1.0,
           ),
           boxShadow: widget.isActiveSynced
               ? [
@@ -1606,7 +1763,7 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top row: #Index + Timecode + Gender toggle + Play button
+            // Top row: #Index + Timecode + Gender toggle + optional Refresh + Play button
             Row(
               children: [
                 Container(
@@ -1672,6 +1829,24 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                   ),
                 ),
                 const Spacer(),
+                if (widget.onRetryTap != null) ...[
+                  SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: IconButton.filled(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Refresh សំឡេងឃ្លា #${seg.index}',
+                      style: IconButton.styleFrom(
+                        backgroundColor:
+                            AppColors.danger.withValues(alpha: 0.22),
+                        foregroundColor: const Color(0xFFFCA5A5),
+                      ),
+                      onPressed: seg.isGeneratingTts ? null : widget.onRetryTap,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 SizedBox(
                   width: 34,
                   height: 34,
@@ -1705,6 +1880,19 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                 ),
               ],
             ),
+
+            if (hasError) ...[
+              const SizedBox(height: 6),
+              Text(
+                seg.errorMessage!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: Color(0xFFFCA5A5),
+                ),
+              ),
+            ],
 
             const SizedBox(height: 8),
 

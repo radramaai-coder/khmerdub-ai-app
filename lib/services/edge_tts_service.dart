@@ -177,7 +177,7 @@ class EdgeTtsService {
   }) async {
     if (segments.isEmpty) return [];
 
-    final workerCount = concurrency.clamp(2, 3);
+    final workerCount = concurrency.clamp(1, 3);
     final results = List<SrtSegment>.from(segments);
     int nextIndex = 0;
     int completedCount = 0;

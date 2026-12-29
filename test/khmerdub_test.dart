@@ -362,6 +362,60 @@ void main() {
       expect(keys[0].status, ApiKeyStatus.exhausted);
       expect(keys[1].status, ApiKeyStatus.inUse);
     });
+
+    test('auto-catches up omitted lines so 100% of dialogue is translated & filters hallucination loops', () async {
+      expect(SrtSegmenter.isHallucinationRepetition('បង បង បង បង បង បង បង បង'), isTrue);
+      expect(SrtSegmenter.isHallucinationRepetition('谢谢 谢谢 谢谢 谢谢'), isTrue);
+      expect(SrtSegmenter.isHallucinationRepetition('បងប្រុសទៅណា?'), isFalse);
+
+      int callCount = 0;
+      final mockClient = MockClient((req) async {
+        callCount++;
+        // Call 1 omits index 3 (simulating incomplete batch translation); Call 2 catches up index 3!
+        final responseJson = callCount == 1
+            ? '[{"index": 1, "khmer": "សួស្តី"}, {"index": 2, "khmer": "តោះទៅ"}]'
+            : '[{"index": 3, "khmer": "ប្រយ័ត្នផង"}]';
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': responseJson},
+                    ],
+                  },
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final service = GeminiService(client: mockClient);
+      var keys = const [
+        GeminiApiKey(id: 'k1', label: 'Key 1', apiKey: 'AIzaKey1111111'),
+      ];
+
+      final translated = await service.translateSegmentsToKhmer(
+        segments: const [
+          SrtSegment(id: '1', index: 1, startMs: 0, endMs: 1500, originalText: 'Hello', khmerText: ''),
+          SrtSegment(id: '2', index: 2, startMs: 1600, endMs: 3000, originalText: 'Let us go', khmerText: ''),
+          SrtSegment(id: '3', index: 3, startMs: 3200, endMs: 4800, originalText: 'Be careful', khmerText: ''),
+        ],
+        keys: keys,
+        autoSwitchKey: true,
+        onKeysUpdated: (updated) => keys = updated,
+      );
+
+      expect(callCount, equals(2));
+      expect(translated.length, equals(3));
+      expect(translated[0].khmerText, equals('សួស្តី'));
+      expect(translated[1].khmerText, equals('តោះទៅ'));
+      expect(translated[2].khmerText, equals('ប្រយ័ត្នផង'));
+    });
   });
 
   group('GenderAiService Acoustic F0', () {

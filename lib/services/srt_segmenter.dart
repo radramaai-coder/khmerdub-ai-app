@@ -46,16 +46,65 @@ class SrtSegmenter {
     return false;
   }
 
-  /// Removes non-speech / music-only segments and re-indexes remaining dialogue cleanly.
+  /// Detects degenerate ASR/LLM repetition loops such as
+  /// `បង បង បង បង បង បង` or `谢谢 谢谢 谢谢 谢谢` (4+ identical repeated tokens).
+  static bool isHallucinationRepetition(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+
+    // 1. Space-separated token repetition (e.g. "បង បង បង បង បង").
+    final tokens = trimmed
+        .split(RegExp(r'[\s,،។.!?\-–—]+'))
+        .map((t) => t.trim().toLowerCase())
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.length >= 4) {
+      int run = 1;
+      for (int i = 1; i < tokens.length; i++) {
+        if (tokens[i] == tokens[i - 1]) {
+          run++;
+          if (run >= 4) return true;
+        } else {
+          run = 1;
+        }
+      }
+      if (tokens.length >= 5) {
+        final counts = <String, int>{};
+        for (final t in tokens) {
+          counts[t] = (counts[t] ?? 0) + 1;
+        }
+        final topCount = counts.values.reduce((a, b) => a > b ? a : b);
+        if (topCount / tokens.length >= 0.75) return true;
+      }
+    }
+
+    // 2. Continuous script repetition without spaces (e.g. "បងបងបងបងបង" or "谢谢谢谢谢谢").
+    final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+    if (compact.length >= 6 &&
+        RegExp(r'^(.{1,5})\1{4,}$', unicode: true).hasMatch(compact)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// Removes non-speech / music-only / singing / hallucination-loop segments
+  /// and re-indexes remaining spoken dialogue cleanly.
   static List<SrtSegment> filterNonSpeechSegments(List<SrtSegment> input) {
     final List<SrtSegment> spokenOnly = [];
     int idx = 1;
     for (final seg in input) {
       final orig = seg.originalText.trim();
       final kh = seg.khmerText.trim();
-      // Drop if Khmer text is a non-speech cue, or if no Khmer text and original is a non-speech cue.
-      if (kh.isNotEmpty && isNonSpeechCue(kh)) continue;
-      if (orig.isNotEmpty && isNonSpeechCue(orig)) continue;
+      // Drop if Khmer text is a non-speech cue or repetition hallucination.
+      if (kh.isNotEmpty &&
+          (isNonSpeechCue(kh) || isHallucinationRepetition(kh))) {
+        continue;
+      }
+      if (orig.isNotEmpty &&
+          (isNonSpeechCue(orig) || isHallucinationRepetition(orig))) {
+        continue;
+      }
       if (orig.isEmpty && kh.isEmpty) continue;
 
       spokenOnly.add(

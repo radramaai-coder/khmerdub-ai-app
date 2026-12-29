@@ -352,12 +352,13 @@ class BatchScreen extends StatelessWidget {
                           Expanded(
                             child: SizedBox(
                               height: 44,
-                              child: OutlinedButton.icon(
+                              child: OutlinedButton(
                                 onPressed: state.togglePauseBatch,
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: AppColors.warning,
                                   backgroundColor:
                                       AppColors.warning.withValues(alpha: 0.12),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
                                   side: BorderSide(
                                     color: AppColors.warning.withValues(alpha: 0.45),
                                   ),
@@ -365,19 +366,28 @@ class BatchScreen extends StatelessWidget {
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                 ),
-                                icon: Icon(
-                                  state.isBatchPaused
-                                      ? Icons.play_arrow_rounded
-                                      : Icons.pause_rounded,
-                                  size: 20,
-                                ),
-                                label: Text(
-                                  state.isBatchPaused
-                                      ? 'បន្ត (Resume)'
-                                      : 'ផ្អាក (Pause)',
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        state.isBatchPaused
+                                            ? Icons.play_arrow_rounded
+                                            : Icons.pause_rounded,
+                                        size: 18,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        state.isBatchPaused
+                                            ? 'បន្ត (Resume)'
+                                            : 'ផ្អាក (Pause)',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -387,12 +397,13 @@ class BatchScreen extends StatelessWidget {
                           Expanded(
                             child: SizedBox(
                               height: 44,
-                              child: OutlinedButton.icon(
+                              child: OutlinedButton(
                                 onPressed: state.cancelAllBatch,
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: const Color(0xFFFCA5A5),
                                   backgroundColor:
                                       AppColors.danger.withValues(alpha: 0.14),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
                                   side: BorderSide(
                                     color: AppColors.danger.withValues(alpha: 0.45),
                                   ),
@@ -400,14 +411,21 @@ class BatchScreen extends StatelessWidget {
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                 ),
-                                icon: const Icon(Icons.stop_circle_outlined, size: 19),
-                                label: const Text(
-                                  'បោះបង់ទាំងអស់ (Cancel All)',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
+                                child: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.stop_circle_outlined, size: 18),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'បោះបង់ទាំងអស់',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -425,88 +443,121 @@ class BatchScreen extends StatelessWidget {
 
         const SizedBox(height: 22),
 
-        // Queue List Header with Select -> Select All + Clear buttons
-        Row(
+        // Queue List Header with Select -> Select All + Clear + បោះបង់ទាំងអស់ buttons
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: Text(
-                'បញ្ជីវីដេអូក្នុងជួរ (${queue.length})',
-                style: const TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
-                ),
+            Text(
+              'បញ្ជីវីដេអូក្នុងជួរ (${queue.length})',
+              style: const TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textPrimary,
               ),
             ),
-            if (queue.isNotEmpty && !state.isBatchRunning) ...[
-              TextButton(
-                onPressed: state.toggleBatchSelectMode,
-                style: TextButton.styleFrom(
-                  backgroundColor: state.isBatchSelectMode
-                      ? AppColors.primaryStart.withValues(alpha: 0.18)
-                      : AppColors.cardSurface,
-                  foregroundColor: state.isBatchSelectMode
-                      ? const Color(0xFFC4B5FD)
-                      : AppColors.textPrimary,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 6,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(
-                      color: state.isBatchSelectMode
-                          ? AppColors.primaryStart.withValues(alpha: 0.5)
-                          : AppColors.border,
+            if (queue.isNotEmpty && !state.isBatchRunning)
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  TextButton(
+                    onPressed: state.toggleBatchSelectMode,
+                    style: TextButton.styleFrom(
+                      backgroundColor: state.isBatchSelectMode
+                          ? AppColors.primaryStart.withValues(alpha: 0.18)
+                          : AppColors.cardSurface,
+                      foregroundColor: state.isBatchSelectMode
+                          ? const Color(0xFFC4B5FD)
+                          : AppColors.textPrimary,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(
+                          color: state.isBatchSelectMode
+                              ? AppColors.primaryStart.withValues(alpha: 0.5)
+                              : AppColors.border,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                child: Text(
-                  state.isBatchSelectMode
-                      ? 'ជ្រើសរើសទាំងអស់ (Select All)'
-                      : 'ជ្រើសរើស (Select)',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (state.isBatchSelectMode) ...[
-                const SizedBox(width: 6),
-                TextButton(
-                  onPressed: state.selectedBatchProjectIds.isNotEmpty
-                      ? state.clearSelectedBatchItems
-                      : state.exitBatchSelectMode,
-                  style: TextButton.styleFrom(
-                    backgroundColor: AppColors.danger.withValues(alpha: 0.14),
-                    foregroundColor: const Color(0xFFFCA5A5),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 6,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: BorderSide(
-                        color: AppColors.danger.withValues(alpha: 0.35),
+                    child: Text(
+                      state.isBatchSelectMode
+                          ? 'ជ្រើសរើសទាំងអស់'
+                          : 'ជ្រើសរើស (Select)',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  child: Text(
-                    state.selectedBatchProjectIds.isNotEmpty
-                        ? 'Clear (${state.selectedBatchProjectIds.length})'
-                        : 'Clear',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                  if (state.isBatchSelectMode)
+                    TextButton(
+                      onPressed: state.selectedBatchProjectIds.isNotEmpty
+                          ? state.clearSelectedBatchItems
+                          : state.exitBatchSelectMode,
+                      style: TextButton.styleFrom(
+                        backgroundColor: AppColors.danger.withValues(alpha: 0.14),
+                        foregroundColor: const Color(0xFFFCA5A5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: BorderSide(
+                            color: AppColors.danger.withValues(alpha: 0.35),
+                          ),
+                        ),
+                      ),
+                      child: Text(
+                        state.selectedBatchProjectIds.isNotEmpty
+                            ? 'Clear (${state.selectedBatchProjectIds.length})'
+                            : 'Clear',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: state.cancelAndClearAllBatchQueue,
+                      style: TextButton.styleFrom(
+                        backgroundColor: AppColors.danger.withValues(alpha: 0.12),
+                        foregroundColor: const Color(0xFFFCA5A5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 6,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: BorderSide(
+                            color: AppColors.danger.withValues(alpha: 0.35),
+                          ),
+                        ),
+                      ),
+                      icon: const Icon(Icons.delete_sweep_rounded, size: 15),
+                      label: const Text(
+                        'បោះបង់ទាំងអស់',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ],
-            ],
+                ],
+              ),
           ],
         ),
 
@@ -555,6 +606,9 @@ class BatchScreen extends StatelessWidget {
             if (project == null) return const SizedBox.shrink();
             final isSelected =
                 state.selectedBatchProjectIds.contains(item.projectId);
+            final canRetryItem = !state.isBatchRunning &&
+                (item.stage == BatchStage.failed ||
+                    item.stage == BatchStage.cancelled);
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: _BatchQueueCard(
@@ -563,6 +617,9 @@ class BatchScreen extends StatelessWidget {
                 item: item,
                 showCheckbox: state.isBatchSelectMode,
                 isSelected: isSelected,
+                onRetry: canRetryItem
+                    ? () => state.retrySingleBatchItem(project.id)
+                    : null,
                 onTap: () {
                   if (state.isBatchSelectMode) {
                     state.toggleBatchItemSelected(item.projectId);
@@ -635,6 +692,7 @@ class _BatchQueueCard extends StatelessWidget {
   final BatchQueueItem item;
   final bool showCheckbox;
   final bool isSelected;
+  final VoidCallback? onRetry;
   final VoidCallback onTap;
   final ValueChanged<bool?> onCheckboxChanged;
 
@@ -644,6 +702,7 @@ class _BatchQueueCard extends StatelessWidget {
     required this.item,
     required this.showCheckbox,
     required this.isSelected,
+    this.onRetry,
     required this.onTap,
     required this.onCheckboxChanged,
   });
@@ -827,6 +886,41 @@ class _BatchQueueCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onRetry != null && !showCheckbox) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Refresh (បន្តពីចំណុចមានបញ្ហា)',
+                  child: Material(
+                    color: (isFailed ? AppColors.danger : AppColors.primaryStart)
+                        .withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(11),
+                    child: InkWell(
+                      onTap: onRetry,
+                      borderRadius: BorderRadius.circular(11),
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: (isFailed
+                                    ? AppColors.danger
+                                    : AppColors.primaryStart)
+                                .withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.refresh_rounded,
+                          color: isFailed
+                              ? const Color(0xFFFCA5A5)
+                              : const Color(0xFFC4B5FD),
+                          size: 21,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

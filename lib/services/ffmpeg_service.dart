@@ -203,7 +203,7 @@ class FfmpegService {
     }
 
     final enhancedCmd =
-        '-y -i ${_quote(videoPath)} -vn -af "$asrVoiceClarityFilter" '
+        '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn -af "$asrVoiceClarityFilter" '
         '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
     var session = await _executeAsyncWithLogs(enhancedCmd);
     var rc = await session.getReturnCode();
@@ -213,7 +213,7 @@ class FfmpegService {
         !await outFile.exists() ||
         await outFile.length() <= 44) {
       final plainCmd =
-          '-y -i ${_quote(videoPath)} -vn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
+          '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
       session = await _executeAsyncWithLogs(plainCmd);
       rc = await session.getReturnCode();
     }

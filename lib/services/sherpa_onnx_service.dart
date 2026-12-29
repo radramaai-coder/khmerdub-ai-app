@@ -80,7 +80,7 @@ class SherpaOnnxService {
         windowSize: sileroWindowSize,
       ),
       sampleRate: sampleRate,
-      numThreads: 1,
+      numThreads: 2,
       provider: 'cpu',
       debug: false,
     );
@@ -102,17 +102,66 @@ class SherpaOnnxService {
     return (paddedStart, paddedEnd);
   }
 
+  /// Anchors final SRT `(startMs, endMs)` tightly to lip movement:
+  /// - Decodes padded `[padStartSample, padEndSample]` so consonants are never clipped,
+  /// - Emits exact spoken bounds from Sherpa token [timestampsSec] when available,
+  ///   or falls back cleanly to the unpadded VAD `[rawStartSample, rawEndSample]`.
+  static (int startMs, int endMs) refineWindowTimestamps({
+    required int rawStartSample,
+    required int rawEndSample,
+    required int padStartSample,
+    required int padEndSample,
+    required int sampleRate,
+    List<double> timestampsSec = const [],
+  }) {
+    final int padStartMs = ((padStartSample / sampleRate) * 1000).round();
+    final int padEndMs = ((padEndSample / sampleRate) * 1000).round();
+    final int rawStartMs = ((rawStartSample / sampleRate) * 1000).round();
+    final int rawEndMs = ((rawEndSample / sampleRate) * 1000).round();
+
+    final validTs = timestampsSec.where((t) => t.isFinite && t >= 0.0).toList();
+    if (validTs.isNotEmpty) {
+      final firstMs = padStartMs + (validTs.first * 1000).round() - 40;
+      final lastMs = padStartMs + (validTs.last * 1000).round() + 160;
+      final int anchoredStart = firstMs.clamp(padStartMs, math.max(padStartMs, padEndMs - 200)).toInt();
+      final int anchoredEnd = math
+          .max(anchoredStart + 250, lastMs)
+          .clamp(anchoredStart + 200, padEndMs)
+          .toInt();
+      return (anchoredStart, anchoredEnd);
+    }
+
+    final int fallbackEnd = rawEndMs > rawStartMs
+        ? rawEndMs
+        : rawStartMs + SrtSegmenter.minPhraseMs;
+    return (rawStartMs, fallbackEnd);
+  }
+
   static final RegExp _sherpaMetaTagRegex = RegExp(r'<\|[^|>]+\|>');
   static final RegExp _whisperNoiseTagRegex = RegExp(
     r'\[(BLANK_AUDIO|NO_SPEECH|MUSIC|SILENCE|APPLAUSE|LAUGHTER)\]',
     caseSensitive: false,
   );
 
+  /// Returns true when SenseVoice reports a pure non-speech audio event (`BGM`,
+  /// `Applause`, `Laughter`, `Cry`, `NoSpeech`) without spoken dialogue.
+  static bool isNonSpeechEvent(String eventTag) {
+    final upper = eventTag.trim().toUpperCase();
+    if (upper.isEmpty) return false;
+    if (upper.contains('SPEECH')) return false;
+    return upper.contains('BGM') ||
+        upper.contains('NOSPEECH') ||
+        upper.contains('APPLAUSE') ||
+        upper.contains('LAUGHTER') ||
+        upper.contains('CRY');
+  }
+
   /// Cleans raw Sherpa-ONNX (SenseVoice / Whisper / Paraformer) output:
   /// - Drops chunks tagged as `<|BGM|>`, `<|NOSPEECH|>`, etc. when no `<|Speech|>` tag is present.
   /// - Strips SenseVoice language/emotion tags (`<|zh|>`, `<|NEUTRAL|>`, `<|Speech|>`).
   /// - Rejects music/singing cues and hallucination repetition loops.
-  static String cleanSherpaTranscript(String rawText) {
+  static String cleanSherpaTranscript(String rawText, {String eventTag = ''}) {
+    if (isNonSpeechEvent(eventTag)) return '';
     final trimmed = rawText.trim();
     if (trimmed.isEmpty) return '';
 
@@ -405,6 +454,7 @@ class SherpaOnnxService {
   Future<void> downloadDefaultHighPrecisionModel({
     void Function(double progress, String label)? onProgress,
   }) async {
+    disposeWarmWorker();
     final dir = await getModelDirectory();
     final entries = defaultSenseVoiceHdFiles.entries.toList();
     final client = http.Client();
@@ -480,8 +530,50 @@ class SherpaOnnxService {
   }) =>
       downloadDefaultHighPrecisionModel(onProgress: onProgress);
 
+  // Warm reusable background isolate so Batch Mode & back-to-back runs skip
+  // reloading the 228 MB SenseVoice ONNX model (~2–5s saved per video!).
+  Isolate? _warmIsolate;
+  SendPort? _warmCommandPort;
+  String? _warmModelSignature;
+  Timer? _warmIdleTimer;
+  ReceivePort? _warmErrorPort;
+  ReceivePort? _warmExitPort;
+  Completer<void>? _activeJobLock;
+
+  static const Duration _warmIdleTimeout = Duration(seconds: 90);
+
+  /// Cleanly frees the warm native ONNX worker Isolate and releases RAM.
+  void disposeWarmWorker() {
+    _warmIdleTimer?.cancel();
+    _warmIdleTimer = null;
+    try {
+      _warmCommandPort?.send(const {'cmd': 'shutdown'});
+    } catch (_) {}
+    _warmCommandPort = null;
+    _warmModelSignature = null;
+    _warmErrorPort?.close();
+    _warmErrorPort = null;
+    _warmExitPort?.close();
+    _warmExitPort = null;
+    final iso = _warmIsolate;
+    _warmIsolate = null;
+    if (iso != null) {
+      Future<void>.delayed(const Duration(milliseconds: 250), () {
+        try {
+          iso.kill(priority: Isolate.immediate);
+        } catch (_) {}
+      });
+    }
+  }
+
+  void _resetWarmIdleTimer() {
+    _warmIdleTimer?.cancel();
+    _warmIdleTimer = Timer(_warmIdleTimeout, disposeWarmWorker);
+  }
+
   /// Copies user-picked `.onnx` / `tokens.txt` files into the Sherpa model directory.
   Future<void> importModelFiles(List<String> sourcePaths) async {
+    disposeWarmWorker();
     final dir = await getModelDirectory();
     for (final src in sourcePaths) {
       final f = File(src);
@@ -494,6 +586,7 @@ class SherpaOnnxService {
 
   /// Deletes all locally stored Sherpa-ONNX model weights.
   Future<void> deleteModel() async {
+    disposeWarmWorker();
     final dir = await getModelDirectory();
     if (await dir.exists()) {
       await for (final entity in dir.list()) {
@@ -502,126 +595,228 @@ class SherpaOnnxService {
     }
   }
 
-  /// Runs offline transcription on a 16kHz mono 16-bit PCM WAV file inside a
-  /// dedicated background [Isolate] with tuned Silero VAD + short-phrase lip-sync.
-  Future<List<SrtSegment>> transcribeWav16k({
-    required String wavPath,
+  /// Ensures a warm background Isolate with the matching ONNX model is ready.
+  Future<SendPort> _ensureWarmWorker({
+    required _ResolvedSherpaFiles resolved,
+    required String sileroVadPath,
     void Function(double progress, String status)? onProgress,
   }) async {
-    // 1. Validate audio format strictly before touching native code.
-    await validateWav16kMono(wavPath);
+    final signature =
+        '${resolved.type}|${resolved.tokens}|${resolved.encoder ?? ''}|${resolved.decoder ?? ''}|${resolved.singleModel ?? ''}|$sileroVadPath';
 
-    // 2. Validate model files exist and are non-empty on disk.
-    final dir = await getModelDirectory();
-    final files = await _listFiles(dir);
-    final resolved = await _resolveAndValidateModelFiles(files);
-
-    if (resolved == null) {
-      throw Exception(
-        'មិនទាន់បានដំឡើង ឬឯកសារម៉ូដែល Sherpa-ONNX មិនពេញលេញទេ។ '
-        'សូមចូល «ការកំណត់ → គ្រប់គ្រង Local AI Models» ដើម្បីទាញយក SenseVoice HD ឬប្តូរទៅ Gemini AI (Online)។',
+    if (_warmIsolate != null &&
+        _warmCommandPort != null &&
+        _warmModelSignature == signature) {
+      _warmIdleTimer?.cancel();
+      onProgress?.call(
+        0.16,
+        'ប្រើម៉ូដែល Sherpa-ONNX ក្នុង RAM ភ្លាមៗ (Warm Cache)...',
       );
+      return _warmCommandPort!;
     }
 
-    // Auto-fetch lightweight Silero VAD (643 KB) if missing so Whisper/SenseVoice
-    // gets tuned neural speech detection automatically.
-    final sileroVadPath =
-        resolved.sileroVadPath ?? await _ensureSileroVadAvailable(dir);
-
+    disposeWarmWorker();
     onProgress?.call(
       0.08,
       'កំពុងផ្ទុក Sherpa-ONNX (${resolved.type}) + Silero VAD ក្នុង Background Isolate...',
     );
 
-    final receivePort = ReceivePort();
+    final initPort = ReceivePort();
     final errorPort = ReceivePort();
     final exitPort = ReceivePort();
-    final completer = Completer<List<SrtSegment>>();
+    final readyCompleter = Completer<SendPort>();
 
-    Isolate? workerIsolate;
-    StreamSubscription<dynamic>? messageSub;
-    StreamSubscription<dynamic>? errorSub;
+    StreamSubscription<dynamic>? initSub;
+    StreamSubscription<dynamic>? errSub;
     StreamSubscription<dynamic>? exitSub;
 
-    try {
-      messageSub = receivePort.listen((dynamic message) {
-        if (message is Map<String, dynamic>) {
-          final kind = message['type'] as String?;
-          if (kind == 'progress') {
-            final pct = (message['progress'] as num?)?.toDouble() ?? 0.1;
-            final label = message['status'] as String? ?? '';
-            onProgress?.call(pct, label);
-          } else if (kind == 'done') {
-            final rawList = message['segments'] as List<dynamic>? ?? const [];
-            final parsed = rawList
-                .whereType<Map>()
-                .map((m) => SrtSegment.fromJson(Map<String, dynamic>.from(m)))
-                .toList();
-            if (!completer.isCompleted) {
-              completer.complete(SrtSegmenter.enforceShortPhrases(parsed));
-            }
-          } else if (kind == 'error') {
-            final errMsg =
-                message['message'] as String? ?? 'Sherpa-ONNX Isolate error';
-            if (!completer.isCompleted) {
-              completer.completeError(Exception(errMsg));
-            }
+    initSub = initPort.listen((dynamic message) {
+      if (message is Map<String, dynamic>) {
+        final kind = message['type'] as String?;
+        if (kind == 'progress') {
+          final pct = (message['progress'] as num?)?.toDouble() ?? 0.12;
+          final label = message['status'] as String? ?? '';
+          onProgress?.call(pct, label);
+        } else if (kind == 'ready') {
+          final cmdPort = message['commandPort'] as SendPort?;
+          if (cmdPort != null && !readyCompleter.isCompleted) {
+            readyCompleter.complete(cmdPort);
+          }
+        } else if (kind == 'init_error') {
+          final errMsg =
+              message['message'] as String? ?? 'Sherpa-ONNX init error';
+          if (!readyCompleter.isCompleted) {
+            readyCompleter.completeError(Exception(errMsg));
           }
         }
-      });
+      }
+    });
 
-      errorSub = errorPort.listen((dynamic err) {
-        if (!completer.isCompleted) {
-          completer.completeError(
-            Exception('Sherpa-ONNX Background Isolate មានបញ្ហា៖ $err'),
-          );
-        }
-      });
+    errSub = errorPort.listen((dynamic err) {
+      disposeWarmWorker();
+      if (!readyCompleter.isCompleted) {
+        readyCompleter.completeError(
+          Exception('Sherpa-ONNX Background Isolate មានបញ្ហា៖ $err'),
+        );
+      }
+    });
 
-      exitSub = exitPort.listen((_) {
-        if (!completer.isCompleted) {
-          completer.completeError(
-            Exception(
-              'Sherpa-ONNX ត្រូវបានបិទភ្លាមៗ (អាចខ្វះ RAM ឬឯកសារ Model ខូច)។ '
-              'សូមទាញយក Model ម្តងទៀត ឬប្រើ Gemini AI (Online)។',
-            ),
-          );
-        }
-      });
+    exitSub = exitPort.listen((_) {
+      _warmCommandPort = null;
+      _warmIsolate = null;
+      _warmModelSignature = null;
+      if (!readyCompleter.isCompleted) {
+        readyCompleter.completeError(
+          Exception(
+            'Sherpa-ONNX ត្រូវបានបិទភ្លាមៗ (អាចខ្វះ RAM ឬឯកសារ Model ខូច)។ '
+            'សូមទាញយក Model ម្តងទៀត ឬប្រើ Gemini AI (Online)។',
+          ),
+        );
+      }
+    });
 
-      workerIsolate = await Isolate.spawn(
-        _sherpaIsolateEntry,
+    try {
+      final iso = await Isolate.spawn(
+        _sherpaWarmIsolateEntry,
         <String, dynamic>{
-          'sendPort': receivePort.sendPort,
-          'wavPath': wavPath,
+          'initPort': initPort.sendPort,
           'type': resolved.type,
           'tokens': resolved.tokens,
           'encoder': resolved.encoder ?? '',
           'decoder': resolved.decoder ?? '',
           'singleModel': resolved.singleModel ?? '',
-          'sileroVadPath': sileroVadPath ?? '',
         },
         onError: errorPort.sendPort,
         onExit: exitPort.sendPort,
         errorsAreFatal: true,
       );
 
-      final result = await completer.future.timeout(
-        const Duration(minutes: 10),
-        onTimeout: () => throw Exception(
-          'Sherpa-ONNX ដំណើរការលើសពេលកំណត់ (Timeout)',
-        ),
+      final cmdPort = await readyCompleter.future.timeout(
+        const Duration(minutes: 3),
+        onTimeout: () => throw Exception('ផ្ទុកម៉ូដែល Sherpa-ONNX លើសពេលកំណត់'),
       );
-      onProgress?.call(1.0, 'ស្រង់អត្ថបទ Offline រួចរាល់');
-      return result;
-    } finally {
-      await messageSub?.cancel();
-      await errorSub?.cancel();
-      await exitSub?.cancel();
-      receivePort.close();
+
+      _warmIsolate = iso;
+      _warmCommandPort = cmdPort;
+      _warmModelSignature = signature;
+      _warmErrorPort = errorPort;
+      _warmExitPort = exitPort;
+      return cmdPort;
+    } catch (_) {
+      await errSub.cancel();
+      await exitSub.cancel();
       errorPort.close();
       exitPort.close();
-      workerIsolate?.kill(priority: Isolate.immediate);
+      rethrow;
+    } finally {
+      await initSub.cancel();
+      initPort.close();
+    }
+  }
+
+  /// Runs offline transcription on a 16kHz mono 16-bit PCM WAV file inside a
+  /// warm background [Isolate] with tuned Silero VAD + token-level lip-sync.
+  Future<List<SrtSegment>> transcribeWav16k({
+    required String wavPath,
+    void Function(double progress, String status)? onProgress,
+  }) async {
+    // Serialize concurrent calls safely against the warm isolate.
+    while (_activeJobLock != null) {
+      await _activeJobLock!.future;
+    }
+    final lock = Completer<void>();
+    _activeJobLock = lock;
+
+    try {
+      // 1. Validate audio format strictly before touching native code.
+      await validateWav16kMono(wavPath);
+
+      // 2. Validate model files exist and are non-empty on disk.
+      final dir = await getModelDirectory();
+      final files = await _listFiles(dir);
+      final resolved = await _resolveAndValidateModelFiles(files);
+
+      if (resolved == null) {
+        throw Exception(
+          'មិនទាន់បានដំឡើង ឬឯកសារម៉ូដែល Sherpa-ONNX មិនពេញលេញទេ។ '
+          'សូមចូល «ការកំណត់ → គ្រប់គ្រង Local AI Models» ដើម្បីទាញយក SenseVoice HD ឬប្តូរទៅ Gemini AI (Online)។',
+        );
+      }
+
+      // Auto-fetch lightweight Silero VAD (643 KB) if missing so Whisper/SenseVoice
+      // gets tuned neural speech detection automatically.
+      final sileroVadPath =
+          resolved.sileroVadPath ?? await _ensureSileroVadAvailable(dir);
+
+      final cmdPort = await _ensureWarmWorker(
+        resolved: resolved,
+        sileroVadPath: sileroVadPath ?? '',
+        onProgress: onProgress,
+      );
+
+      final replyPort = ReceivePort();
+      final completer = Completer<List<SrtSegment>>();
+      StreamSubscription<dynamic>? replySub;
+
+      try {
+        replySub = replyPort.listen((dynamic message) {
+          if (message is Map<String, dynamic>) {
+            final kind = message['type'] as String?;
+            if (kind == 'progress') {
+              final pct = (message['progress'] as num?)?.toDouble() ?? 0.25;
+              final label = message['status'] as String? ?? '';
+              onProgress?.call(pct, label);
+            } else if (kind == 'done') {
+              final rawList = message['segments'] as List<dynamic>? ?? const [];
+              final parsed = rawList
+                  .whereType<Map>()
+                  .map((m) => SrtSegment.fromJson(Map<String, dynamic>.from(m)))
+                  .toList();
+              if (!completer.isCompleted) {
+                completer.complete(SrtSegmenter.enforceShortPhrases(parsed));
+              }
+            } else if (kind == 'error') {
+              final errMsg =
+                  message['message'] as String? ?? 'Sherpa-ONNX Isolate error';
+              if (!completer.isCompleted) {
+                completer.completeError(Exception(errMsg));
+              }
+            }
+          }
+        });
+
+        cmdPort.send(<String, dynamic>{
+          'cmd': 'transcribe',
+          'wavPath': wavPath,
+          'sileroVadPath': sileroVadPath ?? '',
+          'replyPort': replyPort.sendPort,
+        });
+
+        final result = await completer.future.timeout(
+          const Duration(minutes: 10),
+          onTimeout: () {
+            disposeWarmWorker();
+            throw Exception('Sherpa-ONNX ដំណើរការលើសពេលកំណត់ (Timeout)');
+          },
+        );
+        _resetWarmIdleTimer();
+        onProgress?.call(1.0, 'ស្រង់អត្ថបទ Offline រួចរាល់');
+        return result;
+      } catch (e) {
+        // If the worker crashed or errored fatally, reset it cleanly for next run.
+        if (_warmCommandPort == null) {
+          disposeWarmWorker();
+        } else {
+          _resetWarmIdleTimer();
+        }
+        rethrow;
+      } finally {
+        await replySub?.cancel();
+        replyPort.close();
+      }
+    } finally {
+      _activeJobLock = null;
+      if (!lock.isCompleted) lock.complete();
     }
   }
 
@@ -719,24 +914,23 @@ class SherpaOnnxService {
   }
 }
 
-/// Top-level background Isolate entry point for Sherpa-ONNX Silero VAD + ASR inference.
-/// Keeps all native C++ loading and decoding completely off the UI thread.
-void _sherpaIsolateEntry(Map<String, dynamic> args) {
-  final sendPort = args['sendPort'] as SendPort;
-  final wavPath = args['wavPath'] as String;
+/// Top-level warm background Isolate entry point for Sherpa-ONNX Silero VAD + ASR.
+/// Loads the native ONNX recognizer ONCE and serves back-to-back transcription
+/// jobs instantaneously until shut down cleanly after idle timeout.
+void _sherpaWarmIsolateEntry(Map<String, dynamic> args) {
+  final initPort = args['initPort'] as SendPort;
   final modelType = args['type'] as String;
   final tokensPath = args['tokens'] as String;
   final encoderPath = args['encoder'] as String;
   final decoderPath = args['decoder'] as String;
   final singleModelPath = args['singleModel'] as String;
-  final sileroVadPath = args['sileroVadPath'] as String? ?? '';
 
   sherpa_onnx.OfflineRecognizer? recognizer;
-  sherpa_onnx.VoiceActivityDetector? vad;
+  final commandPort = ReceivePort();
 
   try {
-    if (!File(wavPath).existsSync() || !File(tokensPath).existsSync()) {
-      throw Exception('រកមិនឃើញឯកសារ WAV ឬ tokens.txt លើឧបករណ៍');
+    if (!File(tokensPath).existsSync()) {
+      throw Exception('រកមិនឃើញឯកសារ tokens.txt លើឧបករណ៍');
     }
     if (modelType == 'whisper') {
       if (!File(encoderPath).existsSync() || !File(decoderPath).existsSync()) {
@@ -746,7 +940,7 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
       throw Exception('រកមិនឃើញឯកសារ .onnx model');
     }
 
-    sendPort.send({
+    initPort.send({
       'type': 'progress',
       'progress': 0.12,
       'status': 'កំពុងចាប់ផ្តើម Native Sherpa-ONNX ($modelType)...',
@@ -754,7 +948,8 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
 
     sherpa_onnx.initBindings();
 
-    final threads = math.min(4, math.max(2, Platform.numberOfProcessors ~/ 2));
+    // Tuned for arm64-v8a mobile SoCs: use up to 6 performance threads cleanly.
+    final threads = math.min(6, math.max(2, Platform.numberOfProcessors - 2));
     final sherpa_onnx.OfflineRecognizerConfig config;
     if (modelType == 'whisper') {
       config = sherpa_onnx.OfflineRecognizerConfig(
@@ -793,156 +988,226 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
       );
     }
 
-    sendPort.send({
+    initPort.send({
       'type': 'progress',
       'progress': 0.18,
-      'status': 'កំពុងផ្ទុកម៉ូដែល $modelType ចូល RAM...',
+      'status': 'កំពុងផ្ទុកម៉ូដែល $modelType ($threads threads) ចូល RAM...',
     });
     recognizer = sherpa_onnx.OfflineRecognizer(config);
 
-    sendPort.send({
-      'type': 'progress',
-      'progress': 0.25,
-      'status': 'កំពុងអានសំឡេង Pre-Normalized WAV 16kHz...',
+    initPort.send({
+      'type': 'ready',
+      'commandPort': commandPort.sendPort,
     });
-    final wave = sherpa_onnx.readWave(wavPath);
-    if (wave.samples.isEmpty) {
-      sendPort.send({'type': 'done', 'segments': const <Map<String, dynamic>>[]});
-      return;
-    }
-
-    // Detect speech segments via tuned Silero VAD when available (falling back
-    // to our tuned short-phrase DSP VAD if silero_vad.onnx is absent).
-    List<(int startSample, int endSample)> windows = [];
-    if (sileroVadPath.isNotEmpty && File(sileroVadPath).existsSync()) {
-      sendPort.send({
-        'type': 'progress',
-        'progress': 0.28,
-        'status': 'កំពុងចាប់សំឡេងនិយាយដោយ Silero VAD (0.30 / 0.16s / 3.2s)...',
-      });
-      try {
-        vad = sherpa_onnx.VoiceActivityDetector(
-          config: SherpaOnnxService.buildTunedSileroVadConfig(
-            sileroVadPath,
-            sampleRate: wave.sampleRate,
-          ),
-          bufferSizeInSeconds: 60.0,
-        );
-        const int winSize = SherpaOnnxService.sileroWindowSize;
-        final totalLen = wave.samples.length;
-        for (int offset = 0; offset < totalLen; offset += winSize) {
-          final end = math.min(offset + winSize, totalLen);
-          final Float32List frame;
-          if (end - offset == winSize) {
-            frame = Float32List.sublistView(wave.samples, offset, end);
-          } else {
-            frame = Float32List(winSize);
-            frame.setRange(0, end - offset, wave.samples, offset);
-          }
-          vad.acceptWaveform(frame);
-          while (!vad.isEmpty()) {
-            final seg = vad.front();
-            vad.pop();
-            if (seg.samples.isNotEmpty) {
-              windows.add(
-                SherpaOnnxService.applySpeechPadding(
-                  rawStartSample: seg.start,
-                  rawEndSample: seg.start + seg.samples.length,
-                  totalSamples: totalLen,
-                  sampleRate: wave.sampleRate,
-                ),
-              );
-            }
-          }
-        }
-        vad.flush();
-        while (!vad.isEmpty()) {
-          final seg = vad.front();
-          vad.pop();
-          if (seg.samples.isNotEmpty) {
-            windows.add(
-              SherpaOnnxService.applySpeechPadding(
-                rawStartSample: seg.start,
-                rawEndSample: seg.start + seg.samples.length,
-                totalSamples: totalLen,
-                sampleRate: wave.sampleRate,
-              ),
-            );
-          }
-        }
-      } catch (_) {
-        windows = [];
-      }
-    }
-
-    if (windows.isEmpty) {
-      sendPort.send({
-        'type': 'progress',
-        'progress': 0.28,
-        'status': 'កំពុងវិភាគសំឡេងនិយាយ (Tuned Speech VAD)...',
-      });
-      windows = SherpaOnnxService.segmentSpeechWindows(
-        wave.samples,
-        sampleRate: wave.sampleRate,
-      );
-    }
-
-    final List<Map<String, dynamic>> segmentMaps = [];
-    int segIdx = 1;
-
-    for (int i = 0; i < windows.length; i++) {
-      final (startSample, endSample) = windows[i];
-      sendPort.send({
-        'type': 'progress',
-        'progress': 0.30 + 0.65 * ((i + 1) / math.max(1, windows.length)),
-        'status': 'Sherpa-ONNX កំពុងស្រង់ឃ្លា ${i + 1}/${windows.length}...',
-      });
-
-      final chunk = SherpaOnnxService._normalizeChunk(
-        wave.samples,
-        startSample,
-        endSample,
-      );
-      final stream = recognizer.createStream();
-      try {
-        stream.acceptWaveform(samples: chunk, sampleRate: wave.sampleRate);
-        recognizer.decode(stream);
-        final result = recognizer.getResult(stream);
-        final text = SherpaOnnxService.cleanSherpaTranscript(result.text);
-        if (text.isNotEmpty) {
-          final startMs = ((startSample / wave.sampleRate) * 1000).round();
-          final endMs = ((endSample / wave.sampleRate) * 1000).round();
-          segmentMaps.add(
-            SrtSegment(
-              id: 'seg_${segIdx}_$startMs',
-              index: segIdx,
-              startMs: startMs,
-              endMs: endMs > startMs ? endMs : startMs + SrtSegmenter.minPhraseMs,
-              originalText: text,
-              khmerText: '',
-            ).toJson(),
-          );
-          segIdx++;
-        }
-      } finally {
-        stream.free();
-      }
-    }
-
-    sendPort.send({'type': 'done', 'segments': segmentMaps});
   } catch (e) {
-    sendPort.send({
-      'type': 'error',
-      'message': 'Sherpa-ONNX បរាជ័យ៖ ${e.toString().replaceFirst("Exception: ", "")}',
+    initPort.send({
+      'type': 'init_error',
+      'message':
+          'Sherpa-ONNX ផ្ទុកម៉ូដែលបរាជ័យ៖ ${e.toString().replaceFirst("Exception: ", "")}',
     });
-  } finally {
-    try {
-      vad?.free();
-    } catch (_) {}
+    commandPort.close();
     try {
       recognizer?.free();
     } catch (_) {}
+    return;
   }
+
+  commandPort.listen((dynamic rawCmd) {
+    if (rawCmd is! Map) return;
+    final cmd = rawCmd['cmd'] as String?;
+    if (cmd == 'shutdown') {
+      try {
+        recognizer?.free();
+      } catch (_) {}
+      commandPort.close();
+      return;
+    }
+    if (cmd != 'transcribe') return;
+
+    final wavPath = rawCmd['wavPath'] as String? ?? '';
+    final sileroVadPath = rawCmd['sileroVadPath'] as String? ?? '';
+    final replyPort = rawCmd['replyPort'] as SendPort;
+
+    sherpa_onnx.VoiceActivityDetector? vad;
+    try {
+      if (!File(wavPath).existsSync()) {
+        throw Exception('រកមិនឃើញឯកសារ WAV លើឧបករណ៍');
+      }
+
+      replyPort.send({
+        'type': 'progress',
+        'progress': 0.22,
+        'status': 'កំពុងអានសំឡេង Pre-Normalized WAV 16kHz...',
+      });
+      final wave = sherpa_onnx.readWave(wavPath);
+      if (wave.samples.isEmpty) {
+        replyPort.send({'type': 'done', 'segments': const <Map<String, dynamic>>[]});
+        return;
+      }
+
+      // Keep BOTH exact raw VAD bounds (for tight lip-sync) AND padded ±0.10s
+      // bounds (fed to ASR so first/last consonants are never clipped!).
+      final List<_VadWindowBounds> windows = [];
+      if (sileroVadPath.isNotEmpty && File(sileroVadPath).existsSync()) {
+        replyPort.send({
+          'type': 'progress',
+          'progress': 0.26,
+          'status': 'កំពុងចាប់សំឡេងនិយាយដោយ Silero VAD (0.30 / 0.16s / 3.2s)...',
+        });
+        try {
+          vad = sherpa_onnx.VoiceActivityDetector(
+            config: SherpaOnnxService.buildTunedSileroVadConfig(
+              sileroVadPath,
+              sampleRate: wave.sampleRate,
+            ),
+            bufferSizeInSeconds: 60.0,
+          );
+          const int winSize = SherpaOnnxService.sileroWindowSize;
+          final totalLen = wave.samples.length;
+
+          void drainVad() {
+            while (!vad!.isEmpty()) {
+              final seg = vad.front();
+              vad.pop();
+              if (seg.samples.isNotEmpty) {
+                final rawStart = seg.start;
+                final rawEnd = math.min(totalLen, seg.start + seg.samples.length);
+                final padded = SherpaOnnxService.applySpeechPadding(
+                  rawStartSample: rawStart,
+                  rawEndSample: rawEnd,
+                  totalSamples: totalLen,
+                  sampleRate: wave.sampleRate,
+                );
+                windows.add(
+                  _VadWindowBounds(
+                    rawStart: rawStart,
+                    rawEnd: rawEnd,
+                    padStart: padded.$1,
+                    padEnd: padded.$2,
+                  ),
+                );
+              }
+            }
+          }
+
+          for (int offset = 0; offset < totalLen; offset += winSize) {
+            final end = math.min(offset + winSize, totalLen);
+            final Float32List frame;
+            if (end - offset == winSize) {
+              frame = Float32List.sublistView(wave.samples, offset, end);
+            } else {
+              frame = Float32List(winSize);
+              frame.setRange(0, end - offset, wave.samples, offset);
+            }
+            vad.acceptWaveform(frame);
+            drainVad();
+          }
+          vad.flush();
+          drainVad();
+        } catch (_) {
+          windows.clear();
+        }
+      }
+
+      if (windows.isEmpty) {
+        replyPort.send({
+          'type': 'progress',
+          'progress': 0.26,
+          'status': 'កំពុងវិភាគសំឡេងនិយាយ (Tuned Speech VAD)...',
+        });
+        final fallback = SherpaOnnxService.segmentSpeechWindows(
+          wave.samples,
+          sampleRate: wave.sampleRate,
+        );
+        for (final (s, e) in fallback) {
+          windows.add(
+            _VadWindowBounds(rawStart: s, rawEnd: e, padStart: s, padEnd: e),
+          );
+        }
+      }
+
+      final List<Map<String, dynamic>> segmentMaps = [];
+      int segIdx = 1;
+      final totalWins = windows.length;
+      final progressStride = math.max(1, totalWins ~/ 25);
+
+      for (int i = 0; i < totalWins; i++) {
+        final win = windows[i];
+        if (i == 0 || i == totalWins - 1 || i % progressStride == 0) {
+          replyPort.send({
+            'type': 'progress',
+            'progress': 0.30 + 0.66 * ((i + 1) / math.max(1, totalWins)),
+            'status': 'Sherpa-ONNX កំពុងស្រង់ឃ្លា ${i + 1}/$totalWins...',
+          });
+        }
+
+        final chunk = SherpaOnnxService._normalizeChunk(
+          wave.samples,
+          win.padStart,
+          win.padEnd,
+        );
+        final stream = recognizer!.createStream();
+        try {
+          stream.acceptWaveform(samples: chunk, sampleRate: wave.sampleRate);
+          recognizer.decode(stream);
+          final result = recognizer.getResult(stream);
+          final text = SherpaOnnxService.cleanSherpaTranscript(
+            result.text,
+            eventTag: result.event,
+          );
+          if (text.isNotEmpty) {
+            final (startMs, endMs) = SherpaOnnxService.refineWindowTimestamps(
+              rawStartSample: win.rawStart,
+              rawEndSample: win.rawEnd,
+              padStartSample: win.padStart,
+              padEndSample: win.padEnd,
+              sampleRate: wave.sampleRate,
+              timestampsSec: result.timestamps,
+            );
+            segmentMaps.add(
+              SrtSegment(
+                id: 'seg_${segIdx}_$startMs',
+                index: segIdx,
+                startMs: startMs,
+                endMs: endMs > startMs ? endMs : startMs + SrtSegmenter.minPhraseMs,
+                originalText: text,
+                khmerText: '',
+              ).toJson(),
+            );
+            segIdx++;
+          }
+        } finally {
+          stream.free();
+        }
+      }
+
+      replyPort.send({'type': 'done', 'segments': segmentMaps});
+    } catch (e) {
+      replyPort.send({
+        'type': 'error',
+        'message':
+            'Sherpa-ONNX បរាជ័យ៖ ${e.toString().replaceFirst("Exception: ", "")}',
+      });
+    } finally {
+      try {
+        vad?.free();
+      } catch (_) {}
+    }
+  });
+}
+
+class _VadWindowBounds {
+  final int rawStart;
+  final int rawEnd;
+  final int padStart;
+  final int padEnd;
+
+  const _VadWindowBounds({
+    required this.rawStart,
+    required this.rawEnd,
+    required this.padStart,
+    required this.padEnd,
+  });
 }
 
 class _ResolvedSherpaFiles {

@@ -1988,6 +1988,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    sherpaOnnxService.disposeWarmWorker();
     _segmentAudioPlayer.dispose();
     super.dispose();
   }

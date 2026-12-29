@@ -655,6 +655,84 @@ void main() {
         await tmpDir.delete(recursive: true);
       }
     });
+
+    test('shifts 1-minute boundary into quiet pause (±3s valley) instead of cutting mid-word', () {
+      const sr = 16000;
+      const totalSec = 120;
+      final pcm = ByteData(totalSec * sr * 2);
+      // Fill 57s..63s with loud speech EXCEPT a clean silent pause at 58.5s..58.9s!
+      for (int i = 57 * sr; i < 63 * sr; i++) {
+        final tSec = i / sr;
+        final inPause = tSec >= 58.5 && tSec <= 58.9;
+        final amp = inPause ? 0.0 : 0.45 * math.sin(2 * math.pi * 220 * tSec);
+        pcm.setInt16(i * 2, (amp * 32767).round(), Endian.little);
+      }
+      final wav = GeminiService.buildWavBytes(pcm.buffer.asUint8List());
+      final chunks = GeminiService.splitWavIntoChunks(wav, chunkSeconds: 60);
+
+      expect(chunks.length, equals(2));
+      // Boundary should shift cleanly into the 58.5s–58.9s quiet valley instead of chopping speech at 60.0s!
+      expect(chunks[0].durationMs, inInclusiveRange(58400, 59000));
+      expect(chunks[1].offsetMs, equals(chunks[0].durationMs));
+    });
+
+    test('snaps drifted Gemini timestamps to exact acoustic speech onset/offset within ±60ms', () {
+      const sr = 16000;
+      const totalSec = 5;
+      final pcm = ByteData(totalSec * sr * 2);
+      // Real speech exists strictly between 1500ms and 3400ms!
+      for (int i = (1.5 * sr).round(); i < (3.4 * sr).round(); i++) {
+        final amp = 0.5 * math.sin(2 * math.pi * 240 * (i / sr));
+        pcm.setInt16(i * 2, (amp * 32767).round(), Endian.little);
+      }
+      final wav = GeminiService.buildWavBytes(pcm.buffer.asUint8List());
+      final env = GeminiService.computeSpeechEnvelope10ms(wav);
+      expect(env.hasSpeech, isTrue);
+
+      // Simulate drifted LLM prediction: starts 250ms too early (1250ms) and ends 250ms too late (3650ms)
+      final (snappedStart, snappedEnd) = GeminiService.snapRangeToSpeechEnvelope(
+        envelope: env,
+        localStartMs: 1250,
+        localEndMs: 3650,
+        maxDurationMs: 5000,
+      );
+      expect(snappedStart, inInclusiveRange(1440, 1520)); // Locked right before 1500ms onset!
+      expect(snappedEnd, inInclusiveRange(3400, 3480)); // Locked right after 3400ms offset!
+    });
+
+    test('SherpaOnnxService anchors token timestamps accurately and drops BGM events', () {
+      // Token timestamps relative to padStart (900ms) -> first token at 0.14s (1040ms), last at 1.90s (2800ms)
+      final (s1, e1) = SherpaOnnxService.refineWindowTimestamps(
+        rawStartSample: 16000, // 1000ms
+        rawEndSample: 48000, // 3000ms
+        padStartSample: 14400, // 900ms
+        padEndSample: 49600, // 3100ms
+        sampleRate: 16000,
+        timestampsSec: const [0.14, 0.85, 1.90],
+      );
+      expect(s1, equals(1000)); // 900 + 140 - 40
+      expect(e1, equals(2960)); // 900 + 1900 + 160
+
+      // Without token timestamps, falls back strictly to unpadded raw VAD bounds (1000ms..3000ms)
+      final (s2, e2) = SherpaOnnxService.refineWindowTimestamps(
+        rawStartSample: 16000,
+        rawEndSample: 48000,
+        padStartSample: 14400,
+        padEndSample: 49600,
+        sampleRate: 16000,
+      );
+      expect(s2, equals(1000));
+      expect(e2, equals(3000));
+
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('Hello', eventTag: '<|BGM|>'),
+        isEmpty,
+      );
+      expect(
+        SherpaOnnxService.cleanSherpaTranscript('Hello', eventTag: '<|Speech|>'),
+        equals('Hello'),
+      );
+    });
   });
 
   group('GenderAiService Acoustic F0', () {

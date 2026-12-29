@@ -3,9 +3,12 @@ import '../models/srt_segment.dart';
 /// Utilities for formatting, parsing, and splitting SRT subtitles into
 /// short 1–3 second phrases optimized for natural Khmer lip-sync dubbing.
 class SrtSegmenter {
-  static const int minPhraseMs = 900;
-  static const int targetPhraseMs = 2400;
-  static const int maxPhraseMs = 3100;
+  /// Strict short-phrase lip-sync timing bounds:
+  /// - `minPhraseMs = 450` preserves brief 1–2 word utterances without stretching.
+  /// - `maxPhraseMs = 3000` ensures NO subtitle drags past ~3.0 seconds.
+  static const int minPhraseMs = 450;
+  static const int targetPhraseMs = 2200;
+  static const int maxPhraseMs = 3000;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',
@@ -118,8 +121,14 @@ class SrtSegmenter {
     return spokenOnly;
   }
 
-  /// Filters out music-only/non-speech cues and splits overly long segments (> ~3.1s)
-  /// into concise 1–3 second phrases along punctuation or word boundaries.
+  static final RegExp _clauseBoundaryRegex = RegExp(
+    r'(?<=[.!?។៖,;，。！？；、])\s*',
+  );
+
+  /// Filters out music-only/non-speech cues and forces strict short-phrase
+  /// lip-sync timestamps: splits any segment > `3.0s` OR exceeding a single
+  /// short spoken clause proportionally by punctuation/word count while
+  /// preserving the exact original start/end audio timeline.
   static List<SrtSegment> enforceShortPhrases(List<SrtSegment> input) {
     final filtered = filterNonSpeechSegments(input);
     final List<SrtSegment> result = [];
@@ -130,21 +139,45 @@ class SrtSegmenter {
       final cleanedKhmer = seg.khmerText.trim();
       final duration = seg.endMs - seg.startMs;
 
-      if (duration <= maxPhraseMs ||
+      // Determine whether this segment needs splitting due to duration > 3.0s
+      // OR exceeding a short spoken clause (e.g. >14 words or >26 CJK runes).
+      final primaryText = cleanedOrig.isNotEmpty ? cleanedOrig : cleanedKhmer;
+      final clauses = primaryText
+          .split(_clauseBoundaryRegex)
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final wordCount = primaryText
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .length;
+      final hasCjk = RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]')
+          .hasMatch(primaryText);
+      final exceedsClauseLimit = duration >= (minPhraseMs * 2) &&
+          ((clauses.length >= 2 && duration > 2100) ||
+              wordCount > 13 ||
+              (hasCjk && primaryText.runes.length > 24));
+
+      if ((duration <= maxPhraseMs && !exceedsClauseLimit) ||
           (cleanedOrig.isEmpty && cleanedKhmer.isEmpty)) {
         result.add(
           seg.copyWith(
             id: 'seg_${runningIndex}_${seg.startMs}',
             index: runningIndex,
             startMs: seg.startMs,
-            endMs: seg.endMs > seg.startMs ? seg.endMs : seg.startMs + 1000,
+            endMs: seg.endMs > seg.startMs ? seg.endMs : seg.startMs + minPhraseMs,
           ),
         );
         runningIndex++;
         continue;
       }
 
-      final numChunks = (duration / targetPhraseMs).ceil().clamp(2, 16);
+      final byDuration = (duration / targetPhraseMs).ceil();
+      final byClause = exceedsClauseLimit ? 2 : 1;
+      final maxPossibleByMin = (duration ~/ minPhraseMs).clamp(2, 16);
+      final numChunks = (byDuration > byClause ? byDuration : byClause)
+          .clamp(2, maxPossibleByMin);
+
       final origChunks = _splitTextIntoChunks(cleanedOrig, numChunks);
       final khmerChunks = cleanedKhmer.isNotEmpty
           ? _splitTextIntoChunks(cleanedKhmer, origChunks.length)
@@ -152,12 +185,12 @@ class SrtSegmenter {
 
       final totalChars = origChunks.fold<int>(
         0,
-        (sum, c) => sum + (c.isEmpty ? 1 : c.length),
+        (sum, c) => sum + (c.isEmpty ? 1 : c.runes.length),
       );
 
-      // Compute balanced durations first so no tail chunk exceeds maxPhraseMs.
+      // Compute proportional durations preserving exact [seg.startMs, seg.endMs].
       final rawDurs = origChunks.map((c) {
-        final w = (c.isEmpty ? 1 : c.length) / totalChars;
+        final w = (c.isEmpty ? 1 : c.runes.length) / totalChars;
         return (duration * w).round().clamp(minPhraseMs, maxPhraseMs);
       }).toList();
       final sumDurs = rawDurs.fold<int>(0, (a, b) => a + b);
@@ -183,7 +216,7 @@ class SrtSegmenter {
             id: 'seg_${runningIndex}_$cursorMs',
             index: runningIndex,
             startMs: cursorMs,
-            endMs: chunkEnd > cursorMs ? chunkEnd : cursorMs + 800,
+            endMs: chunkEnd > cursorMs ? chunkEnd : cursorMs + minPhraseMs,
             originalText: chunkOrig,
             khmerText: chunkKhmer,
             gender: seg.gender,
@@ -202,16 +235,17 @@ class SrtSegmenter {
     final trimmed = text.trim();
     if (trimmed.isEmpty || targetChunks <= 1) return [trimmed];
 
-    // Prefer splitting at sentence/clause punctuation first.
-    final clauseRegex = RegExp(r'(?<=[.!?។៖,;])\s+');
+    // Prefer splitting at sentence/clause punctuation (Latin, Khmer & CJK) first.
     final clauses = trimmed
-        .split(clauseRegex)
+        .split(_clauseBoundaryRegex)
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
 
     if (clauses.length >= targetChunks) {
-      return _balanceUnits(clauses, targetChunks, separator: ' ');
+      final hasCjk = RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]')
+          .hasMatch(trimmed);
+      return _balanceUnits(clauses, targetChunks, separator: hasCjk ? '' : ' ');
     }
 
     // Fall back to word boundaries.

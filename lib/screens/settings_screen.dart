@@ -6,6 +6,7 @@ import '../models/batch_item.dart';
 import '../models/gemini_key.dart';
 import '../models/video_project.dart';
 import '../providers/app_state.dart';
+import '../services/storage_cleanup_service.dart';
 import '../theme/app_theme.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -576,7 +577,7 @@ class SettingsScreen extends StatelessWidget {
                                 if (!context.mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
-                                    content: Text('ទាញយក Sherpa-ONNX រួចរាល់!'),
+                                    content: Text('ទាញយក SenseVoice HD + Silero VAD រួចរាល់!'),
                                     backgroundColor: AppColors.success,
                                   ),
                                 );
@@ -602,6 +603,40 @@ class SettingsScreen extends StatelessWidget {
                 )
                 .toList(),
           ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 6. STORAGE • Temporary files cleanup card (cleans invisible deleted/orphaned working files!)
+        const Padding(
+          padding: EdgeInsets.only(left: 4, bottom: 8),
+          child: Text(
+            'STORAGE',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.1,
+              color: Color(0xFFA78BFA),
+            ),
+          ),
+        ),
+        _StorageCleanupCard(
+          report: state.storageUsage,
+          isCleaning: state.isCleaningStorage,
+          onClean: () async {
+            final result = await state.cleanTemporaryFiles();
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  result.deletedFiles > 0
+                      ? 'បានសម្អាត ${result.deletedFiles} ឯកសារ (${StorageUsageReport.formatBytes(result.freedBytes)}) រួចរាល់!'
+                      : 'មិនមានឯកសារបណ្តោះអាសន្នត្រូវសម្អាតទេ',
+                ),
+                backgroundColor: AppColors.success,
+              ),
+            );
+          },
         ),
       ],
     );
@@ -889,6 +924,150 @@ class _LocalModelCard extends StatelessWidget {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StorageCleanupCard extends StatelessWidget {
+  final StorageUsageReport report;
+  final bool isCleaning;
+  final Future<void> Function() onClean;
+
+  const _StorageCleanupCard({
+    required this.report,
+    required this.isCleaning,
+    required this.onClean,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tempLabel = StorageUsageReport.formatBytes(report.temporaryBytes);
+    final savedLabel = StorageUsageReport.formatBytes(report.savedAppDataBytes);
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: AppColors.cardSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0D9488).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: const Color(0xFF14B8A6).withValues(alpha: 0.35),
+                  ),
+                ),
+                child: const Icon(
+                  Icons.cleaning_services_rounded,
+                  color: Color(0xFF2DD4BF),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Temporary files (ឯកសារបណ្តោះអាសន្ន)',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      tempLabel,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFC4B5FD),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Saved app data: $savedLabel',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'រួមមានគម្រោងសកម្ម, Batch, វីដេអូ Merge និងម៉ូដែល AI។',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textMuted,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'សម្អាតឯកសារបណ្តោះអាសន្ន និងឯកសារដែលបានលុបចេញតែលាក់ទុកក្នុងម៉ាស៊ីន (Cache, WAV, TTS, វីដេអូបណ្តោះអាសន្ន)។ គម្រោងសកម្ម និងវីដេអូដែលរក្សាទុកក្នុង Gallery នឹងមិនត្រូវបានលុបឡើយ។',
+            style: TextStyle(
+              fontSize: 12,
+              color: AppColors.textSecondary,
+              height: 1.45,
+            ),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: OutlinedButton.icon(
+              onPressed: isCleaning ? null : onClean,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFC4B5FD),
+                backgroundColor:
+                    AppColors.primaryStart.withValues(alpha: 0.08),
+                side: BorderSide(
+                  color: AppColors.primaryStart.withValues(alpha: 0.55),
+                  width: 1.2,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              icon: isCleaning
+                  ? const SizedBox(
+                      width: 17,
+                      height: 17,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Color(0xFFC4B5FD),
+                      ),
+                    )
+                  : const Icon(Icons.delete_sweep_rounded, size: 20),
+              label: Text(
+                isCleaning
+                    ? 'កំពុងសម្អាតឯកសារបណ្តោះអាសន្ន...'
+                    : 'Clean temporary files',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );

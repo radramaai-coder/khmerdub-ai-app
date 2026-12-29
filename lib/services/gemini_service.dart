@@ -311,7 +311,9 @@ You are a professional Khmer movie & video dubbing script translator.
 Translate EVERY SINGLE spoken dialogue line below into natural, idiomatic, spoken Khmer (ភាសាខ្មែរនិយាយធម្មជាតិ) suitable for voice dubbing.
 STRICT RULES:
 1. TRANSLATE ALL ${payload.length} ITEMS: Your JSON array MUST contain an entry for EVERY `index` in the input list. Do NOT skip, merge, or omit any line.
-2. Keep each Khmer line concise so it can be spoken comfortably within its `duration_ms` (1–3 seconds).
+2. TIGHT LIP-SYNC DURATION MATCHING: Match the spoken Khmer length strictly to each line's `duration_ms` so Edge TTS finishes BEFORE the character closes their mouth (never dragging past `duration_ms`):
+   - If `duration_ms` < 1200ms: use ultra-concise 1–4 spoken Khmer syllables/words.
+   - If `duration_ms` is 1200ms–3000ms: use tight, punchy natural spoken Khmer (no verbose filler words).
 3. Respect the speaker `gender` ("male" / "female") for natural Khmer pronouns and tone.
 4. NEVER hallucinate or repeat the same word many times (e.g. "បង បង បង បង...").
 5. ONLY if an input item is purely a music, singing/song lyrics, or sound-effect label (e.g. "(sad music)", "(singing)", "[BGM]"), return "" for its `khmer` field. For all real spoken dialogue, ALWAYS provide the Khmer translation.

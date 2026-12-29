@@ -17,12 +17,14 @@ class SherpaModelInfo {
   final int sizeBytes;
   final String modelDir;
   final String detectedType;
+  final bool hasSileroVad;
 
   const SherpaModelInfo({
     required this.isInstalled,
     required this.sizeBytes,
     required this.modelDir,
     required this.detectedType,
+    this.hasSileroVad = false,
   });
 
   bool get isHighPrecisionSenseVoice => detectedType == 'sense_voice';
@@ -30,23 +32,75 @@ class SherpaModelInfo {
 
 /// High-Precision Offline Speech-to-Text engine powered by `sherpa_onnx` (`arm64-v8a` native).
 ///
-/// Key accuracy upgrades:
-/// - **Default High-Precision Model**: `SenseVoice-Small HD (INT8)` (zh/en/ja/ko/yue,
-///   5x+ more accurate than Whisper Tiny on dramas/anime with BGM, plus native
-///   `<|BGM|>` / `<|Speech|>` filtering).
-/// - **Adaptive Noise-Floor Speech-Band VAD**: hysteresis thresholding, valley-splitting
-///   up to 8.0s (never chops mid-word at 2.9s), 200ms pre/post syllable padding, and
-///   chunk peak normalization.
-/// - **Background Isolate Execution**: keeps all native C++ loading & inference
-///   completely off the UI thread to prevent freezes and Android ANR crashes.
+/// Key accuracy & lip-sync features:
+/// - **Tuned Silero VAD (`silero_vad.onnx`)**:
+///   - `threshold = 0.30` (captures soft/emotional dialogue without dropping lines)
+///   - `minSpeechDuration = 0.16s` (captures short 1–2 word utterances)
+///   - `minSilenceDuration = 0.25s` (splits natural pauses into short separate SRT lines)
+///   - `maxSpeechDuration = 3.2s` (prevents dragging subtitle blocks)
+///   - `vadPadSeconds = 0.10s` (prevents clipping start/end syllables)
+/// - **High-Precision ASR**: `SenseVoice-Small HD (INT8)` (zh/en/ja/ko/yue + `<|BGM|>`
+///   filtering) with full compatibility for user-imported Whisper / Paraformer models.
+/// - **Background Isolate Execution**: keeps all native C++ VAD & ASR completely off
+///   the UI thread to prevent freezes and Android ANR crashes.
 class SherpaOnnxService {
-  /// High-precision SenseVoice-Small INT8 model (~228 MB, zh/en/ja/ko/yue + BGM event detection).
+  // Tuned Silero VAD parameters for short/soft character dialogue & tight lip-sync.
+  static const double sileroThreshold = 0.30; // 0.28–0.35
+  static const double sileroMinSpeechDuration = 0.16; // 0.15s–0.20s
+  static const double sileroMinSilenceDuration = 0.25; // 0.20s–0.30s
+  static const double sileroMaxSpeechDuration = 3.2; // 3.0s–3.5s
+  static const int sileroWindowSize = 512; // 32ms at 16kHz
+  static const double vadPadSeconds = 0.10; // 0.08s–0.12s pre/post padding
+
+  static const String sileroVadFileName = 'silero_vad.onnx';
+  static const String sileroVadUrl =
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx';
+
+  /// High-precision SenseVoice-Small INT8 (~228 MB) + Silero VAD (~643 KB).
   static const Map<String, String> defaultSenseVoiceHdFiles = {
     'sense-voice-model.int8.onnx':
         'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
     'sense-voice-tokens.txt':
         'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
+    sileroVadFileName: sileroVadUrl,
   };
+
+  /// Builds the tuned native [sherpa_onnx.VadModelConfig] using Silero VAD.
+  static sherpa_onnx.VadModelConfig buildTunedSileroVadConfig(
+    String sileroVadPath, {
+    int sampleRate = 16000,
+  }) {
+    return sherpa_onnx.VadModelConfig(
+      sileroVad: sherpa_onnx.SileroVadModelConfig(
+        model: sileroVadPath,
+        threshold: sileroThreshold,
+        minSpeechDuration: sileroMinSpeechDuration,
+        minSilenceDuration: sileroMinSilenceDuration,
+        maxSpeechDuration: sileroMaxSpeechDuration,
+        windowSize: sileroWindowSize,
+      ),
+      sampleRate: sampleRate,
+      numThreads: 1,
+      provider: 'cpu',
+      debug: false,
+    );
+  }
+
+  /// Applies ±[vadPadSeconds] (0.10s) padding to a detected speech range
+  /// while clamping strictly within `[0, totalSamples]` so exact timeline
+  /// offsets are preserved without clipping the start/end of words.
+  static (int startSample, int endSample) applySpeechPadding({
+    required int rawStartSample,
+    required int rawEndSample,
+    required int totalSamples,
+    required int sampleRate,
+    double padSeconds = vadPadSeconds,
+  }) {
+    final padSamples = (sampleRate * padSeconds).round();
+    final paddedStart = math.max(0, rawStartSample - padSamples);
+    final paddedEnd = math.min(totalSamples, rawEndSample + padSamples);
+    return (paddedStart, paddedEnd);
+  }
 
   static final RegExp _sherpaMetaTagRegex = RegExp(r'<\|[^|>]+\|>');
   static final RegExp _whisperNoiseTagRegex = RegExp(
@@ -55,8 +109,7 @@ class SherpaOnnxService {
   );
 
   /// Cleans raw Sherpa-ONNX (SenseVoice / Whisper / Paraformer) output:
-  /// - Automatically drops chunks tagged as `<|BGM|>`, `<|NOSPEECH|>`, etc.
-  ///   when no `<|Speech|>` tag is present.
+  /// - Drops chunks tagged as `<|BGM|>`, `<|NOSPEECH|>`, etc. when no `<|Speech|>` tag is present.
   /// - Strips SenseVoice language/emotion tags (`<|zh|>`, `<|NEUTRAL|>`, `<|Speech|>`).
   /// - Rejects music/singing cues and hallucination repetition loops.
   static String cleanSherpaTranscript(String rawText) {
@@ -73,7 +126,7 @@ class SherpaOnnxService {
       return '';
     }
 
-    var cleaned = trimmed
+    final cleaned = trimmed
         .replaceAll(_sherpaMetaTagRegex, ' ')
         .replaceAll(_whisperNoiseTagRegex, ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -87,20 +140,19 @@ class SherpaOnnxService {
     return cleaned;
   }
 
-  /// High-precision adaptive noise-floor VAD with speech-band emphasis,
-  /// hysteresis gating, natural pause valley-splitting (up to 8s utterances),
-  /// and 200ms pre/post syllable padding so words are never clipped mid-syllable.
+  /// Fallback sensitive DSP speech-band VAD tuned to match the Silero VAD
+  /// short-phrase parameters (`minSpeech = 0.16s`, `minSilence = 0.25s`,
+  /// `maxSpeech = 3.2s`, `pad = 0.10s`) when running offline without `silero_vad.onnx`.
   static List<(int startSample, int endSample)> segmentSpeechWindows(
     Float32List samples, {
     required int sampleRate,
   }) {
     if (samples.isEmpty || sampleRate <= 0) return const [];
 
-    final int frameLen = math.max(1, (sampleRate * 0.03).round()); // 30ms frame
+    final int frameLen = math.max(1, (sampleRate * 0.025).round()); // 25ms frame
     final int numFrames = (samples.length / frameLen).ceil();
     final frameScores = Float32List(numFrames);
 
-    // 1. Compute speech-band emphasized RMS with ZCR gating per 30ms frame.
     for (int f = 0; f < numFrames; f++) {
       final start = f * frameLen;
       final end = math.min(start + frameLen, samples.length);
@@ -125,25 +177,23 @@ class SherpaOnnxService {
       final rms = math.sqrt(sumSq / count);
       final preEmphRms = math.sqrt(sumPreEmphSq / count);
       final zcr = zeroCrossings / count;
-
-      // Human speech energy has balanced mid-frequency ZCR (0.015..0.42);
-      // attenuate pure sub-bass rumble (very low ZCR) or pure static hiss (very high ZCR).
       final speechWeight = (zcr >= 0.012 && zcr <= 0.45) ? 1.0 : 0.45;
       frameScores[f] = ((0.55 * rms) + (0.45 * preEmphRms)) * speechWeight;
     }
 
-    // 2. Adaptive noise floor from the 20th-percentile energy frame.
+    // Sensitive noise-floor threshold so soft/emotional dialogue is captured!
     final sortedScores = List<double>.from(frameScores)..sort();
     final noiseFloor = sortedScores[(sortedScores.length * 0.20).floor()];
-    final enterThresh = math.max(0.011, noiseFloor * 2.35).clamp(0.011, 0.09);
-    final stayThresh = enterThresh * 0.62;
+    final enterThresh = math.max(0.008, noiseFloor * 1.85).clamp(0.008, 0.06);
+    final stayThresh = enterThresh * 0.58;
 
-    // 3. Hysteresis speech segmentation with natural pause detection.
-    final int minSpeechFrames = math.max(1, (0.35 / 0.03).round()); // 350ms min utterance
-    final int silenceEndFrames = math.max(1, (0.36 / 0.03).round()); // 360ms natural pause
-    final int maxSpeechFrames = math.max(1, (8.0 / 0.03).round()); // 8.0s max natural context
-    final int valleySearchStartFrames = math.max(1, (4.5 / 0.03).round());
-    final int padSamples = (sampleRate * 0.20).round(); // 200ms pre/post syllable padding
+    final int minSpeechFrames =
+        math.max(1, (sileroMinSpeechDuration / 0.025).round()); // 0.16s
+    final int silenceEndFrames =
+        math.max(1, (sileroMinSilenceDuration / 0.025).round()); // 0.25s
+    final int maxSpeechFrames =
+        math.max(1, (sileroMaxSpeechDuration / 0.025).round()); // 3.2s
+    final int valleySearchStartFrames = math.max(1, (2.0 / 0.025).round());
 
     final List<(int, int)> rawFrameWindows = [];
     int? activeStartFrame;
@@ -172,7 +222,6 @@ class SherpaOnnxService {
           activeStartFrame = null;
           silenceRun = 0;
         } else if (spanFrames >= maxSpeechFrames) {
-          // Never blind-chop mid-word: find lowest-energy valley between 4.5s and 8.0s!
           int bestSplit = f;
           double minEnergy = double.infinity;
           final searchStart = activeStartFrame + valleySearchStartFrames;
@@ -192,33 +241,40 @@ class SherpaOnnxService {
     }
 
     if (activeStartFrame != null &&
-        numFrames - activeStartFrame >= minSpeechFrames ~/ 2) {
+        numFrames - activeStartFrame >= minSpeechFrames) {
       rawFrameWindows.add((activeStartFrame, numFrames));
     }
 
-    // 4. Convert frames -> padded sample windows, keeping tiny overlaps bounded.
     final List<(int, int)> sampleWindows = [];
     for (final (sf, ef) in rawFrameWindows) {
-      final sSample = math.max(0, sf * frameLen - padSamples);
-      final eSample = math.min(samples.length, ef * frameLen + padSamples);
-      if (eSample - sSample >= (sampleRate * 0.30).round()) {
-        sampleWindows.add((sSample, eSample));
+      final padded = applySpeechPadding(
+        rawStartSample: sf * frameLen,
+        rawEndSample: math.min(samples.length, ef * frameLen),
+        totalSamples: samples.length,
+        sampleRate: sampleRate,
+      );
+      if (padded.$2 - padded.$1 >= (sampleRate * 0.15).round()) {
+        sampleWindows.add(padded);
       }
     }
 
-    // Fallback if entire track is very quiet continuous audio: use overlapping 6s windows.
     if (sampleWindows.isEmpty && samples.isNotEmpty) {
-      final step = (sampleRate * 6.0).round();
+      final step = (sampleRate * 3.0).round();
       for (int s = 0; s < samples.length; s += step) {
-        final e = math.min(s + step + padSamples, samples.length);
-        sampleWindows.add((s, e));
+        final padded = applySpeechPadding(
+          rawStartSample: s,
+          rawEndSample: math.min(s + step, samples.length),
+          totalSamples: samples.length,
+          sampleRate: sampleRate,
+        );
+        sampleWindows.add(padded);
       }
     }
 
     return sampleWindows;
   }
 
-  /// Gently peak-normalizes a speech chunk so quiet speakers decode clearly.
+  /// Gently peak-normalizes a speech chunk so soft/quiet character lines decode clearly.
   static Float32List _normalizeChunk(Float32List samples, int start, int end) {
     final len = end - start;
     double peak = 0.0;
@@ -264,7 +320,42 @@ class SherpaOnnxService {
       sizeBytes: totalBytes,
       modelDir: dir.path,
       detectedType: resolved?.type ?? 'Not Installed',
+      hasSileroVad: resolved?.sileroVadPath != null,
     );
+  }
+
+  /// Ensures `silero_vad.onnx` (~643 KB) is present locally so even existing
+  /// Whisper/SenseVoice installations get tuned neural Silero VAD automatically.
+  Future<String?> _ensureSileroVadAvailable(Directory dir) async {
+    final target = File(p.join(dir.path, sileroVadFileName));
+    if (await target.exists() && await target.length() > 100000) {
+      return target.path;
+    }
+    final tempTarget = File('${target.path}.part');
+    final client = http.Client();
+    try {
+      final res = await client
+          .get(Uri.parse(sileroVadUrl))
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode >= 200 &&
+          res.statusCode < 300 &&
+          res.bodyBytes.length > 100000) {
+        await tempTarget.writeAsBytes(res.bodyBytes, flush: true);
+        if (await target.exists()) await target.delete();
+        await tempTarget.rename(target.path);
+        return target.path;
+      }
+    } catch (_) {
+      // Offline without silero_vad.onnx -> fallback DSP VAD takes over seamlessly.
+    } finally {
+      if (await tempTarget.exists()) {
+        try {
+          await tempTarget.delete();
+        } catch (_) {}
+      }
+      client.close();
+    }
+    return null;
   }
 
   /// Validates that [wavPath] exists and is a valid 16kHz mono 16-bit PCM WAV file.
@@ -309,9 +400,8 @@ class SherpaOnnxService {
     }
   }
 
-  /// Downloads the high-precision SenseVoice-Small HD INT8 model (~228 MB)
-  /// directly into `<appDocDir>/models/sherpa_onnx/`, removing any older
-  /// low-accuracy Whisper Tiny files so Sherpa-ONNX uses SenseVoice HD immediately.
+  /// Downloads SenseVoice-Small HD INT8 (~228 MB) + Silero VAD (~643 KB)
+  /// directly into `<appDocDir>/models/sherpa_onnx/`.
   Future<void> downloadDefaultHighPrecisionModel({
     void Function(double progress, String label)? onProgress,
   }) async {
@@ -349,7 +439,7 @@ class SherpaOnnxService {
               final overall = (i + filePct) / entries.length;
               onProgress?.call(
                 overall.clamp(0.0, 0.99),
-                'កំពុងទាញយក SenseVoice HD ${(filePct * 100).round()}%',
+                'កំពុងទាញយក $fileName ${(filePct * 100).round()}%',
               );
             }
           }
@@ -378,13 +468,13 @@ class SherpaOnnxService {
         }
       }
 
-      onProgress?.call(1.0, 'ទាញយក SenseVoice HD រួចរាល់ 100%');
+      onProgress?.call(1.0, 'ទាញយក SenseVoice HD + Silero VAD រួចរាល់ 100%');
     } finally {
       client.close();
     }
   }
 
-  /// Backward-compatible alias that downloads the upgraded SenseVoice HD model.
+  /// Backward-compatible alias that downloads the upgraded SenseVoice HD + Silero VAD model.
   Future<void> downloadDefaultWhisperModel({
     void Function(double progress, String label)? onProgress,
   }) =>
@@ -413,7 +503,7 @@ class SherpaOnnxService {
   }
 
   /// Runs offline transcription on a 16kHz mono 16-bit PCM WAV file inside a
-  /// dedicated background [Isolate], preventing UI freezing and ANR crashes.
+  /// dedicated background [Isolate] with tuned Silero VAD + short-phrase lip-sync.
   Future<List<SrtSegment>> transcribeWav16k({
     required String wavPath,
     void Function(double progress, String status)? onProgress,
@@ -433,9 +523,14 @@ class SherpaOnnxService {
       );
     }
 
+    // Auto-fetch lightweight Silero VAD (643 KB) if missing so Whisper/SenseVoice
+    // gets tuned neural speech detection automatically.
+    final sileroVadPath =
+        resolved.sileroVadPath ?? await _ensureSileroVadAvailable(dir);
+
     onProgress?.call(
       0.08,
-      'កំពុងផ្ទុក Sherpa-ONNX (${resolved.type}) ក្នុង Background Isolate...',
+      'កំពុងផ្ទុក Sherpa-ONNX (${resolved.type}) + Silero VAD ក្នុង Background Isolate...',
     );
 
     final receivePort = ReceivePort();
@@ -504,6 +599,7 @@ class SherpaOnnxService {
           'encoder': resolved.encoder ?? '',
           'decoder': resolved.decoder ?? '',
           'singleModel': resolved.singleModel ?? '',
+          'sileroVadPath': sileroVadPath ?? '',
         },
         onError: errorPort.sendPort,
         onExit: exitPort.sendPort,
@@ -547,6 +643,7 @@ class SherpaOnnxService {
     String? encoder;
     String? decoder;
     String? singleModel;
+    String? sileroVadPath;
 
     for (final f in files) {
       if (!await f.exists()) continue;
@@ -556,9 +653,19 @@ class SherpaOnnxService {
       final name = p.basename(f.path).toLowerCase();
       if (name.endsWith('.part')) continue;
 
-      if (name.contains('sense') && name.contains('tokens') && name.endsWith('.txt')) {
+      // Capture Silero VAD separately so it is NEVER mistaken for an ASR model!
+      if (name.contains('vad') && name.endsWith('.onnx') && size > 100000) {
+        sileroVadPath = f.path;
+        continue;
+      }
+
+      if (name.contains('sense') &&
+          name.contains('tokens') &&
+          name.endsWith('.txt')) {
         senseVoiceTokens = f.path;
-      } else if (name.contains('sense') && name.endsWith('.onnx') && size > 1024) {
+      } else if (name.contains('sense') &&
+          name.endsWith('.onnx') &&
+          size > 1024) {
         senseVoiceModel = f.path;
       } else if (name.contains('tokens') && name.endsWith('.txt')) {
         genericTokens = f.path;
@@ -582,6 +689,7 @@ class SherpaOnnxService {
         type: 'sense_voice',
         tokens: resolvedSvTokens,
         singleModel: senseVoiceModel,
+        sileroVadPath: sileroVadPath,
       );
     }
 
@@ -592,6 +700,7 @@ class SherpaOnnxService {
         tokens: genericTokens,
         encoder: encoder,
         decoder: decoder,
+        sileroVadPath: sileroVadPath,
       );
     }
 
@@ -603,13 +712,14 @@ class SherpaOnnxService {
         type: isSenseVoice ? 'sense_voice' : 'paraformer',
         tokens: genericTokens,
         singleModel: singleModel,
+        sileroVadPath: sileroVadPath,
       );
     }
     return null;
   }
 }
 
-/// Top-level background Isolate entry point for Sherpa-ONNX inference.
+/// Top-level background Isolate entry point for Sherpa-ONNX Silero VAD + ASR inference.
 /// Keeps all native C++ loading and decoding completely off the UI thread.
 void _sherpaIsolateEntry(Map<String, dynamic> args) {
   final sendPort = args['sendPort'] as SendPort;
@@ -619,8 +729,10 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
   final encoderPath = args['encoder'] as String;
   final decoderPath = args['decoder'] as String;
   final singleModelPath = args['singleModel'] as String;
+  final sileroVadPath = args['sileroVadPath'] as String? ?? '';
 
   sherpa_onnx.OfflineRecognizer? recognizer;
+  sherpa_onnx.VoiceActivityDetector? vad;
 
   try {
     if (!File(wavPath).existsSync() || !File(tokensPath).existsSync()) {
@@ -683,15 +795,15 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
 
     sendPort.send({
       'type': 'progress',
-      'progress': 0.20,
+      'progress': 0.18,
       'status': 'កំពុងផ្ទុកម៉ូដែល $modelType ចូល RAM...',
     });
     recognizer = sherpa_onnx.OfflineRecognizer(config);
 
     sendPort.send({
       'type': 'progress',
-      'progress': 0.28,
-      'status': 'កំពុងវិភាគសំឡេងនិយាយ (Adaptive Speech VAD)...',
+      'progress': 0.25,
+      'status': 'កំពុងអានសំឡេង Pre-Normalized WAV 16kHz...',
     });
     final wave = sherpa_onnx.readWave(wavPath);
     if (wave.samples.isEmpty) {
@@ -699,10 +811,81 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
       return;
     }
 
-    final windows = SherpaOnnxService.segmentSpeechWindows(
-      wave.samples,
-      sampleRate: wave.sampleRate,
-    );
+    // Detect speech segments via tuned Silero VAD when available (falling back
+    // to our tuned short-phrase DSP VAD if silero_vad.onnx is absent).
+    List<(int startSample, int endSample)> windows = [];
+    if (sileroVadPath.isNotEmpty && File(sileroVadPath).existsSync()) {
+      sendPort.send({
+        'type': 'progress',
+        'progress': 0.28,
+        'status': 'កំពុងចាប់សំឡេងនិយាយដោយ Silero VAD (0.30 / 0.16s / 3.2s)...',
+      });
+      try {
+        vad = sherpa_onnx.VoiceActivityDetector(
+          config: SherpaOnnxService.buildTunedSileroVadConfig(
+            sileroVadPath,
+            sampleRate: wave.sampleRate,
+          ),
+          bufferSizeInSeconds: 60.0,
+        );
+        const int winSize = SherpaOnnxService.sileroWindowSize;
+        final totalLen = wave.samples.length;
+        for (int offset = 0; offset < totalLen; offset += winSize) {
+          final end = math.min(offset + winSize, totalLen);
+          final Float32List frame;
+          if (end - offset == winSize) {
+            frame = Float32List.sublistView(wave.samples, offset, end);
+          } else {
+            frame = Float32List(winSize);
+            frame.setRange(0, end - offset, wave.samples, offset);
+          }
+          vad.acceptWaveform(frame);
+          while (!vad.isEmpty()) {
+            final seg = vad.front();
+            vad.pop();
+            if (seg.samples.isNotEmpty) {
+              windows.add(
+                SherpaOnnxService.applySpeechPadding(
+                  rawStartSample: seg.start,
+                  rawEndSample: seg.start + seg.samples.length,
+                  totalSamples: totalLen,
+                  sampleRate: wave.sampleRate,
+                ),
+              );
+            }
+          }
+        }
+        vad.flush();
+        while (!vad.isEmpty()) {
+          final seg = vad.front();
+          vad.pop();
+          if (seg.samples.isNotEmpty) {
+            windows.add(
+              SherpaOnnxService.applySpeechPadding(
+                rawStartSample: seg.start,
+                rawEndSample: seg.start + seg.samples.length,
+                totalSamples: totalLen,
+                sampleRate: wave.sampleRate,
+              ),
+            );
+          }
+        }
+      } catch (_) {
+        windows = [];
+      }
+    }
+
+    if (windows.isEmpty) {
+      sendPort.send({
+        'type': 'progress',
+        'progress': 0.28,
+        'status': 'កំពុងវិភាគសំឡេងនិយាយ (Tuned Speech VAD)...',
+      });
+      windows = SherpaOnnxService.segmentSpeechWindows(
+        wave.samples,
+        sampleRate: wave.sampleRate,
+      );
+    }
 
     final List<Map<String, dynamic>> segmentMaps = [];
     int segIdx = 1;
@@ -734,7 +917,7 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
               id: 'seg_${segIdx}_$startMs',
               index: segIdx,
               startMs: startMs,
-              endMs: endMs > startMs ? endMs : startMs + 1200,
+              endMs: endMs > startMs ? endMs : startMs + SrtSegmenter.minPhraseMs,
               originalText: text,
               khmerText: '',
             ).toJson(),
@@ -754,6 +937,9 @@ void _sherpaIsolateEntry(Map<String, dynamic> args) {
     });
   } finally {
     try {
+      vad?.free();
+    } catch (_) {}
+    try {
       recognizer?.free();
     } catch (_) {}
   }
@@ -765,6 +951,7 @@ class _ResolvedSherpaFiles {
   final String? encoder;
   final String? decoder;
   final String? singleModel;
+  final String? sileroVadPath;
 
   const _ResolvedSherpaFiles({
     required this.type,
@@ -772,5 +959,6 @@ class _ResolvedSherpaFiles {
     this.encoder,
     this.decoder,
     this.singleModel,
+    this.sileroVadPath,
   });
 }

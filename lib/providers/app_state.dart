@@ -22,6 +22,7 @@ import '../services/gallery_service.dart';
 import '../services/gemini_service.dart';
 import '../services/gender_ai_service.dart';
 import '../services/sherpa_onnx_service.dart';
+import '../services/storage_cleanup_service.dart';
 
 class PipelineStepException implements Exception {
   final PipelineStep step;
@@ -44,6 +45,7 @@ class AppState extends ChangeNotifier {
   final EdgeTtsService edgeTtsService;
   final BackgroundTaskService backgroundTaskService;
   final GalleryService galleryService;
+  final StorageCleanupService storageCleanupService;
   final AudioPlayer _segmentAudioPlayer = AudioPlayer();
 
   AppState({
@@ -54,6 +56,7 @@ class AppState extends ChangeNotifier {
     EdgeTtsService? edgeTtsService,
     BackgroundTaskService? backgroundTaskService,
     GalleryService? galleryService,
+    StorageCleanupService? storageCleanupService,
   })  : ffmpegService = ffmpegService ?? FfmpegService(),
         geminiService = geminiService ?? GeminiService(),
         genderAiService = genderAiService ?? GenderAiService(),
@@ -61,7 +64,9 @@ class AppState extends ChangeNotifier {
         edgeTtsService = edgeTtsService ?? EdgeTtsService(),
         backgroundTaskService =
             backgroundTaskService ?? BackgroundTaskService(),
-        galleryService = galleryService ?? GalleryService() {
+        galleryService = galleryService ?? GalleryService(),
+        storageCleanupService =
+            storageCleanupService ?? StorageCleanupService() {
     _segmentAudioPlayer.onPlayerComplete.listen((_) {
       _playingSegmentId = null;
       notifyListeners();
@@ -200,6 +205,12 @@ class AppState extends ChangeNotifier {
   int _ttsCacheBytes = 0;
   int get ttsCacheBytes => _ttsCacheBytes;
 
+  StorageUsageReport _storageUsage = const StorageUsageReport();
+  StorageUsageReport get storageUsage => _storageUsage;
+
+  bool _isCleaningStorage = false;
+  bool get isCleaningStorage => _isCleaningStorage;
+
   bool _initialized = false;
   bool get initialized => _initialized;
 
@@ -232,12 +243,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(refreshLocalModelStatuses());
     unawaited(refreshTtsCacheSize());
+    unawaited(refreshStorageUsage());
   }
 
   void setTab(int index) {
     if (index < 0 || index > 3) return;
     _currentTabIndex = index;
     notifyListeners();
+    if (index == 3) {
+      unawaited(refreshStorageUsage());
+      unawaited(refreshTtsCacheSize());
+    }
   }
 
   Future<void> _persistProjects() async {
@@ -1928,7 +1944,32 @@ class AppState extends ChangeNotifier {
   Future<int> clearTtsCache() async {
     final deleted = await edgeTtsService.clearCache();
     await refreshTtsCacheSize();
+    await refreshStorageUsage();
     return deleted;
+  }
+
+  Future<void> refreshStorageUsage() async {
+    try {
+      _storageUsage = await storageCleanupService.inspectStorage(_projects);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<StorageCleanupResult> cleanTemporaryFiles() async {
+    if (_isCleaningStorage) {
+      return const StorageCleanupResult(deletedFiles: 0, freedBytes: 0);
+    }
+    _isCleaningStorage = true;
+    notifyListeners();
+    try {
+      final result = await storageCleanupService.cleanTemporaryFiles(_projects);
+      await refreshTtsCacheSize();
+      await refreshStorageUsage();
+      return result;
+    } finally {
+      _isCleaningStorage = false;
+      notifyListeners();
+    }
   }
 
   @override

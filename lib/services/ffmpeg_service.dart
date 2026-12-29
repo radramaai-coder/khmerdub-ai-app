@@ -165,8 +165,14 @@ class FfmpegService {
     return null;
   }
 
-  /// Extracts 16kHz mono 16-bit PCM WAV with multi-threading (`-threads 0`)
-  /// and content-hash disk caching so identical videos never re-extract WAV.
+  /// Lightweight voice-clarity FFmpeg filter applied before Sherpa-ONNX VAD/ASR
+  /// to cut low rumble (<80Hz) and boost soft/quiet character dialogue cleanly.
+  static const String asrVoiceClarityFilter =
+      'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11';
+
+  /// Extracts 16kHz mono 16-bit PCM WAV with pre-normalized voice-clarity
+  /// filtering (`highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11`) and content-hash
+  /// disk caching so soft/short dialogue is captured accurately.
   Future<String> extractAudioWav16k(String videoPath, String projectId) async {
     final srcFile = File(videoPath);
     if (!await srcFile.exists()) {
@@ -188,18 +194,16 @@ class FfmpegService {
     if (!await wavDir.exists()) {
       await wavDir.create(recursive: true);
     }
-    final outPath = p.join(wavDir.path, 'asr_v2_${cacheHash}_16k.wav');
+    final outPath = p.join(wavDir.path, 'asr_v3_${cacheHash}_16k.wav');
     final outFile = File(outPath);
 
-    // Cache hit: reuse existing extracted speech-enhanced 16kHz WAV immediately!
+    // Cache hit: reuse existing pre-normalized 16kHz WAV immediately!
     if (await outFile.exists() && await outFile.length() > 44) {
       return outPath;
     }
 
-    // Apply gentle speech-clarity filter (removes sub-75Hz BGM rumble & >7.6kHz hiss,
-    // normalizes quiet voices via dynaudnorm while keeping 75Hz+ F0 intact for Gender AI).
     final enhancedCmd =
-        '-y -i ${_quote(videoPath)} -vn -af "highpass=f=75,lowpass=f=7600,dynaudnorm=f=150:g=11:p=0.9" '
+        '-y -i ${_quote(videoPath)} -vn -af "$asrVoiceClarityFilter" '
         '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
     var session = await _executeAsyncWithLogs(enhancedCmd);
     var rc = await session.getReturnCode();

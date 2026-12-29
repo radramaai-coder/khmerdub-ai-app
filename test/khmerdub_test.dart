@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:khmerdub_ai/main.dart';
@@ -21,6 +23,7 @@ import 'package:khmerdub_ai/services/gemini_service.dart';
 import 'package:khmerdub_ai/services/gender_ai_service.dart';
 import 'package:khmerdub_ai/services/sherpa_onnx_service.dart';
 import 'package:khmerdub_ai/services/srt_segmenter.dart';
+import 'package:khmerdub_ai/services/storage_cleanup_service.dart';
 
 void main() {
   group('SrtSegmenter (Short 1–3s Phrases, Dialogue-Only Music/Singing Filter & SRT)', () {
@@ -65,25 +68,25 @@ void main() {
       expect(cleaned.first.khmerText, 'យើងត្រូវចាកចេញឥឡូវនេះ។');
     });
 
-    test('splits long segment (>3.1s) into short 1-3s phrases', () {
+    test('splits long segment (>3.0s) into short lip-sync phrases & preserves exact timeline', () {
       const longSeg = SrtSegment(
         id: '1',
         index: 1,
-        startMs: 0,
-        endMs: 9000,
+        startMs: 1200,
+        endMs: 10200,
         originalText:
             'Hello everyone welcome back. Today we build KhmerDub AI. Let us test voice dubbing right now.',
         khmerText: '',
       );
 
       final chunks = SrtSegmenter.enforceShortPhrases([longSeg]);
-      expect(chunks.length, greaterThanOrEqualTo(3));
+      expect(chunks.length, greaterThanOrEqualTo(4));
       for (final c in chunks) {
-        expect(c.durationMs, lessThanOrEqualTo(3500));
+        expect(c.durationMs, lessThanOrEqualTo(3200));
         expect(c.originalText.trim(), isNotEmpty);
       }
-      expect(chunks.first.startMs, 0);
-      expect(chunks.last.endMs, 9000);
+      expect(chunks.first.startMs, 1200);
+      expect(chunks.last.endMs, 10200);
     });
 
     test('round-trips SRT formatting and parsing', () {
@@ -109,7 +112,14 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, Dialogue-Gated 100% Mute (+1s Hold) & Original Resolution Merge', () {
+  group('FfmpegService Codec, Loudnorm Pre-Normalization, Dialogue-Gated Mute (+1s) & Merge', () {
+    test('uses exact highpass=80 + loudnorm I=-16:TP=-1.5:LRA=11 ASR clarity filter', () {
+      expect(
+        FfmpegService.asrVoiceClarityFilter,
+        equals('highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11'),
+      );
+    });
+
     test('builds dialogue-gated 100% mute filter with +1.0s tail hold keeping music/ambient/singing 100% untouched', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
@@ -204,7 +214,7 @@ void main() {
     });
   });
 
-  group('Natural A-Z Episode Sorting, Batch Visibility & Sherpa SenseVoice HD Cleaning', () {
+  group('Natural A-Z Sorting, Tuned Silero VAD & Safe Storage Cleanup', () {
     test('sorts EP001-EP100, EP01-EP10, and 01-10 in strict Natural A-Z order', () {
       final list1 = ['EP100.mp4', 'EP002.mp4', 'EP010.mp4', 'EP001.mp4'];
       list1.sort(VideoProject.compareNaturalAz);
@@ -217,6 +227,23 @@ void main() {
       final list3 = ['10_video.mp4', '02_video.mp4', '01_video.mp4'];
       list3.sort(VideoProject.compareNaturalAz);
       expect(list3, equals(['01_video.mp4', '02_video.mp4', '10_video.mp4']));
+    });
+
+    test('configures Silero VAD within exact tuned lip-sync bounds & ±0.10s padding', () {
+      final cfg = SherpaOnnxService.buildTunedSileroVadConfig('/tmp/silero_vad.onnx');
+      expect(cfg.sileroVad.threshold, inInclusiveRange(0.28, 0.35));
+      expect(cfg.sileroVad.minSpeechDuration, inInclusiveRange(0.15, 0.20));
+      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.20, 0.30));
+      expect(cfg.sileroVad.maxSpeechDuration, inInclusiveRange(3.0, 3.5));
+
+      final padded = SherpaOnnxService.applySpeechPadding(
+        rawStartSample: 16000, // 1.00s
+        rawEndSample: 32000, // 2.00s
+        totalSamples: 160000,
+        sampleRate: 16000,
+      );
+      expect(padded.$1, equals(14400)); // 0.90s (-0.10s)
+      expect(padded.$2, equals(33600)); // 2.10s (+0.10s)
     });
 
     test('cleans SenseVoice metadata tags and drops BGM / hallucination outputs', () {
@@ -236,6 +263,67 @@ void main() {
         SherpaOnnxService.cleanSherpaTranscript('<|zh|>谢谢 谢谢 谢谢 谢谢 谢谢'),
         isEmpty,
       );
+    });
+
+    test('StorageCleanupService deletes orphaned temp/exports while protecting active projects & AI models', () async {
+      final root = await Directory.systemTemp.createTemp('khmerdub_storage_test_');
+      try {
+        final tempDir = await Directory(p.join(root.path, 'cache')).create();
+        final docsDir = await Directory(p.join(root.path, 'docs')).create();
+
+        // Active project files (MUST stay protected!)
+        final activeExport = File(p.join(docsDir.path, 'exports', 'active.mp4'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(400, 1));
+        final activeModel = File(p.join(docsDir.path, 'models', 'sherpa_onnx', 'silero_vad.onnx'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(500, 2));
+
+        // Orphaned & temporary junk (MUST be cleaned!)
+        final orphanExport = File(p.join(docsDir.path, 'exports', 'deleted_old.mp4'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(600, 3));
+        final orphanPickerCopy = File(p.join(tempDir.path, 'file_picker', 'old_video.mp4'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(700, 4));
+        final wavTemp = File(p.join(tempDir.path, 'khmerdub_wav_cache', 'asr.wav'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(300, 5));
+
+        final now = DateTime.now();
+        final activeProj = VideoProject(
+          id: 'p1',
+          title: 'active.mp4',
+          videoPath: activeExport.path,
+          exportedVideoPath: activeExport.path,
+          createdAt: now,
+          updatedAt: now,
+        );
+
+        final cleaner = StorageCleanupService();
+        final before = await cleaner.inspectStorage(
+          [activeProj],
+          tempDirOverride: tempDir,
+          docsDirOverride: docsDir,
+        );
+        expect(before.temporaryBytes, equals(1600));
+        expect(before.savedAppDataBytes, equals(900));
+
+        final result = await cleaner.cleanTemporaryFiles(
+          [activeProj],
+          tempDirOverride: tempDir,
+          docsDirOverride: docsDir,
+        );
+        expect(result.deletedFiles, equals(3));
+        expect(result.freedBytes, equals(1600));
+        expect(activeExport.existsSync(), isTrue);
+        expect(activeModel.existsSync(), isTrue);
+        expect(orphanExport.existsSync(), isFalse);
+        expect(orphanPickerCopy.existsSync(), isFalse);
+        expect(wavTemp.existsSync(), isFalse);
+      } finally {
+        await root.delete(recursive: true);
+      }
     });
   });
 

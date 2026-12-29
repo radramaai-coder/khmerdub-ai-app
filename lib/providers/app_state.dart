@@ -83,6 +83,9 @@ class AppState extends ChangeNotifier {
   String _editorStatusText = '';
   String get editorStatusText => _editorStatusText;
 
+  String? _editorErrorMessage;
+  String? get editorErrorMessage => _editorErrorMessage;
+
   double _editorProgress = 0.0;
   double get editorProgress => _editorProgress;
 
@@ -121,6 +124,17 @@ class AppState extends ChangeNotifier {
 
   bool _isMergingVideos = false;
   bool get isMergingVideos => _isMergingVideos;
+
+  double _mergeProgress = 0.0;
+  double get mergeProgress => _mergeProgress;
+
+  String _mergeStatusText = '';
+  String get mergeStatusText => _mergeStatusText;
+
+  void clearEditorError() {
+    _editorErrorMessage = null;
+    notifyListeners();
+  }
 
   // Local AI Models state
   List<LocalModelStatus> _localModels = const [
@@ -326,8 +340,9 @@ class AppState extends ChangeNotifier {
     if (_isTranslatingPipeline || _isGeneratingVoices) return;
 
     _isTranslatingPipeline = true;
+    _editorErrorMessage = null;
     _editorProgress = 0.05;
-    _editorStatusText = 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេងពីវីដេអូ...';
+    _editorStatusText = 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV ពីវីដេអូ...';
     notifyListeners();
 
     try {
@@ -342,6 +357,11 @@ class AppState extends ChangeNotifier {
       _replaceProject(updated);
       _editorProgress = 1.0;
       _editorStatusText = 'បកប្រែរឿងរួចរាល់ (${updated.segments.length} ឃ្លា)';
+    } catch (e) {
+      final cleanMsg = e.toString().replaceFirst('Exception: ', '');
+      _editorErrorMessage = cleanMsg;
+      _editorStatusText = 'បកប្រែរឿងបរាជ័យ';
+      rethrow;
     } finally {
       _isTranslatingPipeline = false;
       notifyListeners();
@@ -352,8 +372,9 @@ class AppState extends ChangeNotifier {
     VideoProject project, {
     required void Function(double progress, String status) onStatus,
   }) async {
-    // Extract 16kHz WAV for Gender AI (and Sherpa-ONNX if selected).
-    onStatus(0.10, 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង (Transcribe)...');
+    // Always extract 16kHz mono 16-bit PCM WAV (compatible with Gemini audio/wav,
+    // Sherpa-ONNX, and Gender AI — avoids missing libmp3lame in min-gpl).
+    onStatus(0.10, 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV...');
     final wav16kPath = await ffmpegService.extractAudioWav16k(
       project.videoPath,
       project.id,
@@ -363,19 +384,15 @@ class AppState extends ChangeNotifier {
     if (_settings.transcribeEngine == TranscribeEngine.sherpaOnnx) {
       segments = await sherpaOnnxService.transcribeWav16k(
         wavPath: wav16kPath,
-        onProgress: (p, s) => onStatus(0.10 + (p * 0.30), 'ជំហាន ១/៣៖ $s'),
+        onProgress: (p, s) => onStatus(0.12 + (p * 0.32), 'ជំហាន ១/៣៖ $s'),
       );
     } else {
-      final mp3Path = await ffmpegService.extractAudioMp3(
-        project.videoPath,
-        project.id,
-      );
       onStatus(
         0.25,
-        'ជំហាន ១/៣៖ Gemini AI (${AppSettings.geminiModel}) កំពុងស្រង់ឃ្លាខ្លី ១–៣ វិនាទី...',
+        'ជំហាន ១/៣៖ Gemini AI (${AppSettings.geminiModel}) កំពុងស្រង់ឃ្លាខ្លី ១–៣ វិនាទី (WAV)...',
       );
       segments = await geminiService.transcribeAudio(
-        audioPath: mp3Path,
+        audioPath: wav16kPath,
         keys: _settings.geminiKeys,
         autoSwitchKey: _settings.autoSwitchKey,
         onKeysUpdated: _handleGeminiKeysUpdated,
@@ -590,6 +607,7 @@ class AppState extends ChangeNotifier {
     }
 
     _isExportingVideo = true;
+    _editorErrorMessage = null;
     _editorProgress = 0.05;
     _editorStatusText = 'កំពុង Export (${format.shortLabel})...';
     notifyListeners();
@@ -628,6 +646,11 @@ class AppState extends ChangeNotifier {
       _editorProgress = 1.0;
       _editorStatusText = 'Export រួចរាល់៖ ${p.basename(outPath)}';
       return outPath;
+    } catch (e) {
+      final cleanMsg = e.toString().replaceFirst('Exception: ', '');
+      _editorErrorMessage = cleanMsg;
+      _editorStatusText = 'Export វីដេអូបរាជ័យ';
+      rethrow;
     } finally {
       _isExportingVideo = false;
       notifyListeners();
@@ -937,10 +960,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Merges the selected 100%-completed projects into one final H.264 video.
+  /// Merges the selected 100%-completed projects into one final video.
   Future<VideoProject> mergeSelectedCompletedVideos(
-    List<VideoProject> completedProjects,
-  ) async {
+    List<VideoProject> completedProjects, {
+    MergeResolutionMode resolutionMode = MergeResolutionMode.original,
+  }) async {
     final validPaths = completedProjects
         .where((p) => p.isCompleted && p.exportedVideoPath != null)
         .map((p) => p.exportedVideoPath!)
@@ -950,10 +974,18 @@ class AppState extends ChangeNotifier {
     }
 
     _isMergingVideos = true;
+    _mergeProgress = 0.05;
+    _mergeStatusText = 'កំពុងរៀបចំបញ្ចូលវីដេអូ (${resolutionMode.title})...';
     notifyListeners();
     try {
       final mergedPath = await ffmpegService.mergeCompletedVideos(
         videoPaths: validPaths,
+        resolutionMode: resolutionMode,
+        onProgress: (prog, status) {
+          _mergeProgress = prog;
+          _mergeStatusText = status;
+          notifyListeners();
+        },
       );
       final probe = await ffmpegService.probeVideo(mergedPath);
       final now = DateTime.now();
@@ -983,6 +1015,8 @@ class AppState extends ChangeNotifier {
       return mergedProject;
     } finally {
       _isMergingVideos = false;
+      _mergeProgress = 0.0;
+      _mergeStatusText = '';
       notifyListeners();
     }
   }

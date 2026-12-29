@@ -64,17 +64,21 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec & Pitch Preservation Rules', () {
-    test('forces H.265/HEVC to libx264 even when Original Video is selected', () {
+  group('FfmpegService Codec, Ultrafast & Original Resolution Merge', () {
+    test('forces H.265/HEVC to libx264 ultrafast without -vf scaling on Original Resolution', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
         isSourceHevc: true,
       );
-      expect(args, contains('libx264'));
+      expect(args, contains('-c:v libx264'));
+      expect(args, contains('-preset ultrafast'));
+      expect(args, contains('-crf 23'));
+      expect(args, contains('-pix_fmt yuv420p'));
+      expect(args, isNot(contains('-vf')));
       expect(args, isNot(contains('-c:v copy')));
     });
 
-    test('copies H.264 stream directly when Original Video is selected', () {
+    test('copies H.264 stream directly without resizing on Original Resolution', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
         isSourceHevc: false,
@@ -88,6 +92,48 @@ void main() {
       expect(
         FfmpegService.buildAtempoFilterChain(2.4),
         equals('atempo=2.000,atempo=1.200'),
+      );
+    });
+
+    test('isValidAudioFile returns false for null or missing dubbed audio path', () {
+      expect(FfmpegService.isValidAudioFile(null), isFalse);
+      expect(FfmpegService.isValidAudioFile(''), isFalse);
+      expect(
+        FfmpegService.isValidAudioFile('/non/existent/dubbed_audio.wav'),
+        isFalse,
+      );
+    });
+
+    test('decideMergeStrategy uses instant -c copy for matching H.264 Original Resolution', () {
+      const probes = [
+        VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 5000),
+        VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 6000),
+      ];
+      expect(
+        FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
+        equals(MergeStrategy.instantCopy),
+      );
+    });
+
+    test('decideMergeStrategy uses ultrafast no-scale H.264 when any video is H.265', () {
+      const probes = [
+        VideoProbeInfo(codec: 'hevc', width: 1080, height: 1920, durationMs: 5000),
+        VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 6000),
+      ];
+      expect(
+        FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
+        equals(MergeStrategy.originalTranscodeNoScale),
+      );
+    });
+
+    test('decideMergeStrategy preserves first video resolution when dimensions differ', () {
+      const probes = [
+        VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 5000),
+        VideoProbeInfo(codec: 'h264', width: 720, height: 1280, durationMs: 6000),
+      ];
+      expect(
+        FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
+        equals(MergeStrategy.originalTranscodeMatchFirst),
       );
     });
   });

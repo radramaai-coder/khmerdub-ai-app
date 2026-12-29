@@ -156,8 +156,8 @@ class GeminiService {
     return -1;
   }
 
-  /// Transcribes an audio file directly with `gemini-3.1-flash-lite` into
-  /// concise 1–3 second phrases with speaker gender hints.
+  /// Transcribes a 16kHz mono WAV audio file directly with `gemini-3.1-flash-lite`
+  /// into concise 1–3 second phrases with speaker gender hints.
   Future<List<SrtSegment>> transcribeAudio({
     required String audioPath,
     required List<GeminiApiKey> keys,
@@ -166,12 +166,14 @@ class GeminiService {
   }) async {
     final file = File(audioPath);
     if (!await file.exists()) {
-      throw Exception('រកមិនឃើញឯកសារសំឡេងសម្រាប់ Transcribe');
+      throw Exception('រកមិនឃើញឯកសារសំឡេង WAV សម្រាប់ Transcribe');
     }
     final bytes = await file.readAsBytes();
+    if (bytes.length <= 44) {
+      throw Exception('ឯកសារសំឡេង WAV ទទេ ឬមិនត្រឹមត្រូវ');
+    }
     final base64Audio = base64Encode(bytes);
-    final mimeType =
-        audioPath.toLowerCase().endsWith('.wav') ? 'audio/wav' : 'audio/mp3';
+    const mimeType = 'audio/wav';
 
     const prompt = '''
 Transcribe all spoken dialogue in this audio with accurate millisecond timestamps.

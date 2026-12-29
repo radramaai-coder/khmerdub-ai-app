@@ -80,9 +80,52 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  void _showErrorLogDialog(String title, String errorDetails) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cardSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: AppColors.danger.withValues(alpha: 0.5)),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.error_outline_rounded, color: AppColors.danger),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            errorDetails,
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.45,
+              color: Color(0xFFFCA5A5),
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.primaryStart),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('យល់ព្រម'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _openExportModal(VideoProject project) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.cardSurface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -116,8 +159,8 @@ class _EditorScreenState extends State<EditorScreen> {
               const SizedBox(height: 4),
               Text(
                 project.isHevc
-                    ? 'រកឃើញ Codec ដើម H.265 (HEVC) → នឹងបម្លែងជា H.264 ដោយស្វ័យប្រវត្តិ'
-                    : 'ជ្រើសរើសទម្រង់ដែលអ្នកចង់នាំចេញ',
+                    ? 'រកឃើញ H.265 (${project.width}×${project.height}) → បម្លែង H.264 ultrafast ស្វ័យប្រវត្តិ'
+                    : 'ទំហំដើម៖ ${project.width}×${project.height} • ជ្រើសរើសទម្រង់នាំចេញ',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: project.isHevc
@@ -143,14 +186,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       );
                     } catch (e) {
                       if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            e.toString().replaceFirst('Exception: ', ''),
-                          ),
-                          backgroundColor: AppColors.danger,
-                        ),
-                      );
+                      final msg = e.toString().replaceFirst('Exception: ', '');
+                      _showErrorLogDialog('Export វីដេអូបរាជ័យ (FFmpeg)', msg);
                     }
                   },
                 ),
@@ -367,9 +404,11 @@ class _EditorScreenState extends State<EditorScreen> {
                     color: AppColors.cardSurface,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: isBusy
-                          ? AppColors.primaryStart.withValues(alpha: 0.5)
-                          : AppColors.border,
+                      color: state.editorErrorMessage != null
+                          ? AppColors.danger.withValues(alpha: 0.6)
+                          : (isBusy
+                              ? AppColors.primaryStart.withValues(alpha: 0.5)
+                              : AppColors.border),
                     ),
                   ),
                   child: Column(
@@ -389,6 +428,15 @@ class _EditorScreenState extends State<EditorScreen> {
                                 ),
                               ),
                             )
+                          else if (state.editorErrorMessage != null)
+                            const Padding(
+                              padding: EdgeInsets.only(right: 8),
+                              child: Icon(
+                                Icons.error_outline_rounded,
+                                size: 15,
+                                color: AppColors.danger,
+                              ),
+                            )
                           else
                             const Padding(
                               padding: EdgeInsets.only(right: 8),
@@ -401,10 +449,12 @@ class _EditorScreenState extends State<EditorScreen> {
                           Expanded(
                             child: Text(
                               state.editorStatusText,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
-                                color: AppColors.textPrimary,
+                                color: state.editorErrorMessage != null
+                                    ? const Color(0xFFFCA5A5)
+                                    : AppColors.textPrimary,
                               ),
                             ),
                           ),
@@ -416,9 +466,31 @@ class _EditorScreenState extends State<EditorScreen> {
                                 fontWeight: FontWeight.w700,
                                 color: Color(0xFFA78BFA),
                               ),
+                            )
+                          else if (state.editorErrorMessage != null)
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              onPressed: state.clearEditorError,
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: AppColors.textMuted,
+                              ),
                             ),
                         ],
                       ),
+                      if (state.editorErrorMessage != null) ...[
+                        const SizedBox(height: 6),
+                        SelectableText(
+                          state.editorErrorMessage!,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            height: 1.4,
+                            color: Color(0xFFFCA5A5),
+                          ),
+                        ),
+                      ],
                       if (isBusy) ...[
                         const SizedBox(height: 6),
                         ClipRRect(

@@ -20,6 +20,34 @@ enum ProjectStatus {
   }
 }
 
+enum MergeResolutionMode {
+  original,
+  hd1080,
+  hd720;
+
+  String get title {
+    switch (this) {
+      case MergeResolutionMode.original:
+        return 'រក្សាទំហំដើម (Original Resolution)';
+      case MergeResolutionMode.hd1080:
+        return '1080p Full HD (1920×1080)';
+      case MergeResolutionMode.hd720:
+        return '720p HD (1280×720)';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case MergeResolutionMode.original:
+        return 'រក្សាទំហំដើមមិន Resize (បើ H.264 ដូចគ្នាប្រើ -c copy លឿនភ្លាមៗ • បើ H.265 បម្លែង H.264 ultrafast)';
+      case MergeResolutionMode.hd1080:
+        return 'បញ្ចូលជា 1080p H.264 (ultrafast)';
+      case MergeResolutionMode.hd720:
+        return 'បញ្ចូលជា 720p H.264 (ultrafast)';
+    }
+  }
+}
+
 enum ExportFormat {
   hd1080,
   hd720,
@@ -33,7 +61,7 @@ enum ExportFormat {
       case ExportFormat.hd720:
         return '720p H.264 (HD)';
       case ExportFormat.original:
-        return 'Original Video';
+        return 'រក្សាទំហំដើម (Original Resolution)';
       case ExportFormat.srtOnly:
         return 'Export SRT';
     }
@@ -46,7 +74,7 @@ enum ExportFormat {
       case ExportFormat.hd720:
         return '720p H.264';
       case ExportFormat.original:
-        return 'Original Video';
+        return 'រក្សាទំហំដើម (Original Resolution)';
       case ExportFormat.srtOnly:
         return 'Export SRT';
     }
@@ -55,11 +83,11 @@ enum ExportFormat {
   String get subtitle {
     switch (this) {
       case ExportFormat.hd1080:
-        return 'ច្បាស់កម្រិតខ្ពស់ 1080p • ត្រូវគ្នាគ្រប់ទូរស័ព្ទ (libx264)';
+        return 'ច្បាស់កម្រិតខ្ពស់ 1080p • ត្រូវគ្នាគ្រប់ទូរស័ព្ទ (libx264 ultrafast)';
       case ExportFormat.hd720:
-        return 'ទំហំតូច នាំចេញលឿន 720p • H.264 (libx264)';
+        return 'ទំហំតូច នាំចេញលឿន 720p • H.264 (libx264 ultrafast)';
       case ExportFormat.original:
-        return 'រក្សាទំហំដើម (បើ H.265 នឹងបម្លែងជា H.264 ស្វ័យប្រវត្តិ)';
+        return 'រក្សាទំហំ width×height និងសមាមាត្រដើម (គ្មាន Resize • បើ H.265 បម្លែងជា H.264 ultrafast)';
       case ExportFormat.srtOnly:
         return 'រក្សាទុកតែឯកសារអក្សររត់ខ្មែរ (.srt)';
     }

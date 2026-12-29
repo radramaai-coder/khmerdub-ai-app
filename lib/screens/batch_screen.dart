@@ -710,6 +710,7 @@ class _AutoMergeBottomSheet extends StatefulWidget {
 
 class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
   final Set<String> _selectedIds = {};
+  MergeResolutionMode _resolutionMode = MergeResolutionMode.original;
 
   @override
   void initState() {
@@ -725,7 +726,10 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
         .toList();
 
     try {
-      final merged = await state.mergeSelectedCompletedVideos(chosen);
+      final merged = await state.mergeSelectedCompletedVideos(
+        chosen,
+        resolutionMode: _resolutionMode,
+      );
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -736,10 +740,38 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.toString().replaceFirst('Exception: ', '')),
-          backgroundColor: AppColors.danger,
+      final errText = e.toString().replaceFirst('Exception: ', '');
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.cardSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: AppColors.danger.withValues(alpha: 0.5)),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.error_outline_rounded, color: AppColors.danger),
+              SizedBox(width: 8),
+              Expanded(child: Text('បញ្ចូលវីដេអូបរាជ័យ (FFmpeg)')),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              errText,
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.45,
+                color: Color(0xFFFCA5A5),
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('យល់ព្រម'),
+            ),
+          ],
         ),
       );
     }
@@ -752,7 +784,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
     final completedOnly = state.completedProjectsForMerge;
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -791,6 +823,86 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
               style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
             ),
             const SizedBox(height: 14),
+
+            // Merge Resolution Selector (includes explicit Original Resolution option)
+            const Text(
+              'ទំហំវីដេអូពេលបញ្ចូល (Merge Resolution)',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...MergeResolutionMode.values.map((mode) {
+              final selected = _resolutionMode == mode;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: state.isMergingVideos
+                      ? null
+                      : () => setState(() => _resolutionMode = mode),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? AppColors.primaryStart.withValues(alpha: 0.14)
+                          : AppColors.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: selected
+                            ? AppColors.primaryStart
+                            : AppColors.border,
+                        width: selected ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          selected
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_off_rounded,
+                          size: 19,
+                          color: selected
+                              ? const Color(0xFFA78BFA)
+                              : AppColors.textMuted,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                mode.title,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                mode.subtitle,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+
+            const SizedBox(height: 12),
+
             if (completedOnly.isEmpty)
               Container(
                 width: double.infinity,
@@ -830,7 +942,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
               )
             else ...[
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
+                constraints: const BoxConstraints(maxHeight: 220),
                 child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: completedOnly.length,
@@ -892,9 +1004,9 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                                     ),
                                   ),
                                   const SizedBox(height: 2),
-                                  const Text(
-                                    'រួចរាល់ 100% • H.264 Ready',
-                                    style: TextStyle(
+                                  Text(
+                                    'រួចរាល់ 100% • ${proj.width}×${proj.height} (${proj.codecBadge})',
+                                    style: const TextStyle(
                                       fontSize: 11.5,
                                       color: AppColors.success,
                                     ),
@@ -909,6 +1021,28 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                   },
                 ),
               ),
+              if (state.isMergingVideos && state.mergeStatusText.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  state.mergeStatusText,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFFC4B5FD),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: LinearProgressIndicator(
+                    value: state.mergeProgress.clamp(0.03, 1.0),
+                    minHeight: 5,
+                    backgroundColor: AppColors.border,
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppColors.primaryStart,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               GradientButton(
                 height: 50,

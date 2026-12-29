@@ -58,15 +58,19 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.0.0)
+      - name: Publish APK to GitHub Release (v1.0.1)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.0.1 >/dev/null 2>&1; then
+            gh release upload v1.0.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.0.0 (arm64-v8a APK)" \
-              --notes "Automated arm64-v8a Release APK built by GitHub Actions."
+            gh release create v1.0.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.0.1 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.0.1 — Bug Fixes & Original Resolution Merge:
+- Fixed Gemini ASR extraction to use 16kHz mono PCM WAV (audio/wav) instead of disabled MP3 encoder
+- Moved Sherpa-ONNX loading & decoding to background Dart Isolate with strict WAV/model validation to prevent UI freeze/ANR at 13%
+- Fixed H.265 -> H.264 Export hanging by verifying dubbed audio existence, using libx264 -preset ultrafast -crf 23, live progress callbacks, and detailed FFmpeg error dialogs
+- Added Original Resolution option for Export & Batch Merge (-c copy for matching H.264, ultrafast no-scale H.264 for H.265)"
           fi

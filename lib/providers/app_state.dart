@@ -680,6 +680,9 @@ class AppState extends ChangeNotifier {
       maleVoice: _settings.maleVoice,
       femaleVoice: _settings.femaleVoice,
       concurrency: _settings.parallelTtsConcurrency,
+      geminiKeys: _settings.geminiKeys,
+      autoSwitchKey: _settings.autoSwitchKey,
+      onKeysUpdated: _handleGeminiKeysUpdated,
       isCancelled: isCancelled,
       onSegmentDone: (done, total, seg) {
         if (seg.ttsAudioPath != null && seg.ttsAudioPath!.isNotEmpty) {
@@ -836,6 +839,9 @@ class AppState extends ChangeNotifier {
           text: text,
           voiceOptionId: voiceId,
           speed: seg.speed,
+          geminiKeys: _settings.geminiKeys,
+          autoSwitchKey: _settings.autoSwitchKey,
+          onKeysUpdated: _handleGeminiKeysUpdated,
         );
         seg = seg.copyWith(
           ttsAudioPath: audioPath,

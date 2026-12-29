@@ -58,7 +58,7 @@ class _TopBrandHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: const BoxDecoration(
         color: AppColors.background,
         border: Border(
@@ -69,15 +69,15 @@ class _TopBrandHeader extends StatelessWidget {
         children: [
           // Brand Logo
           Container(
-            width: 38,
-            height: 38,
+            width: 34,
+            height: 34,
             decoration: BoxDecoration(
               gradient: AppColors.primaryGradient,
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(10),
               boxShadow: [
                 BoxShadow(
                   color: AppColors.primaryStart.withValues(alpha: 0.35),
-                  blurRadius: 12,
+                  blurRadius: 10,
                   offset: const Offset(0, 3),
                 ),
               ],
@@ -85,92 +85,86 @@ class _TopBrandHeader extends StatelessWidget {
             child: const Icon(
               Icons.graphic_eq_rounded,
               color: Colors.white,
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: 10),
-          // App Name + arm64-v8a pill
-          Expanded(
-            child: Row(
-              children: [
-                const Flexible(
-                  child: Text(
-                    'KhmerDub AI',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                      letterSpacing: -0.2,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryStart.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: AppColors.primaryStart.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: const Text(
-                    'arm64-v8a',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFC4B5FD),
-                      height: 1.2,
-                    ),
-                  ),
-                ),
-              ],
+              size: 20,
             ),
           ),
           const SizedBox(width: 8),
-          // Offline AI Ready Status Pill
+          // App Name + arm64-v8a pill (never truncates on mobile)
+          const Text(
+            'KhmerDub AI',
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+              letterSpacing: -0.2,
+            ),
+          ),
+          const SizedBox(width: 6),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: AppColors.success.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(999),
+              color: AppColors.primaryStart.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(6),
               border: Border.all(
-                color: AppColors.success.withValues(alpha: 0.35),
+                color: AppColors.primaryStart.withValues(alpha: 0.45),
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: isReady ? AppColors.success : AppColors.warning,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.success.withValues(alpha: 0.7),
-                        blurRadius: 6,
+            child: const Text(
+              'arm64-v8a',
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFFC4B5FD),
+                height: 1.2,
+              ),
+            ),
+          ),
+          const Spacer(),
+          // Offline AI Ready Status Pill
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppColors.success.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: AppColors.success.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: isReady ? AppColors.success : AppColors.warning,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppColors.success.withValues(alpha: 0.7),
+                          blurRadius: 6,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      statusLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.success,
+                        height: 1.2,
                       ),
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  statusLabel,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.success,
-                    height: 1.2,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],

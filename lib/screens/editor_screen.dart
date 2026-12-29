@@ -104,8 +104,7 @@ class _EditorScreenState extends State<EditorScreen>
       final savedPosMs = project?.lastVideoPositionMs ?? 0;
       controller.initialize().then((_) async {
         if (!mounted) return;
-        final mute = _isMuted || (project?.removeOriginalVoice ?? false);
-        await controller.setVolume(mute ? 0.0 : 1.0);
+        await controller.setVolume(_isMuted ? 0.0 : 1.0);
         if (savedPosMs > 0 && savedPosMs < controller.value.duration.inMilliseconds) {
           await controller.seekTo(Duration(milliseconds: savedPosMs));
         }
@@ -179,12 +178,14 @@ class _EditorScreenState extends State<EditorScreen>
     }
 
     // Target card is currently outside viewport: jump cleanly to estimated offset
-    // without bouncing/overshooting, then lock exact alignment on next frame.
+    // (accounting for the scrollable Remove Voice + 2 Buttons header above SRT cards).
     if (_srtScrollController.hasClients) {
+      const double scrollableHeaderHeight = 200.0;
       final maxExtent = _srtScrollController.position.maxScrollExtent;
       final viewport = _srtScrollController.position.viewportDimension;
-      final rawOffset =
-          (targetIndex * _estimatedCardExtent) - (viewport * 0.35);
+      final rawOffset = scrollableHeaderHeight +
+          (targetIndex * _estimatedCardExtent) -
+          (viewport * 0.35);
       final clampedOffset = rawOffset.clamp(0.0, maxExtent);
       _srtScrollController.jumpTo(clampedOffset);
 
@@ -505,343 +506,387 @@ class _EditorScreenState extends State<EditorScreen>
           ),
         ),
 
-        // Pinned Video Player + 2-Column Action Buttons (so scrubbing sync stays visible!)
+        // Pinned ONLY Video Player (video + play/pause + seek bar + mute)
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-          child: Column(
-            children: [
-              _VideoPlayerCard(
-                controller: _videoController,
-                project: project,
-                isMuted: _isMuted,
-                isScrubbing: _isScrubbing,
-                scrubPositionMs: _scrubPositionMs,
-                onToggleMute: () {
-                  setState(() => _isMuted = !_isMuted);
-                  final effectiveMute =
-                      _isMuted || project.removeOriginalVoice;
-                  _videoController?.setVolume(effectiveMute ? 0.0 : 1.0);
-                },
-                onRemoveOriginalVoiceChanged: (val) {
-                  state.toggleActiveProjectRemoveOriginalVoice(val);
-                  final effectiveMute = _isMuted || val;
-                  _videoController?.setVolume(effectiveMute ? 0.0 : 1.0);
-                },
-                onScrubStart: (ms) {
-                  setState(() {
-                    _isScrubbing = true;
-                    _scrubPositionMs = ms;
-                  });
-                },
-                onScrubChanged: (ms) {
-                  setState(() {
-                    _isScrubbing = true;
-                    _scrubPositionMs = ms;
-                  });
-                  _updateActiveSegmentForPosition(ms, isScrubbing: true);
-                  _videoController?.seekTo(Duration(milliseconds: ms));
-                },
-                onScrubEnd: (ms) {
-                  setState(() {
-                    _isScrubbing = false;
-                    _scrubPositionMs = ms;
-                  });
-                  _videoController?.seekTo(Duration(milliseconds: ms));
-                  _updateActiveSegmentForPosition(ms, isScrubbing: false);
-                  state.updateActiveProjectVideoPosition(ms);
-                },
-              ),
-
-              const SizedBox(height: 10),
-
-              // EXACTLY 2 Equal-Width Large Buttons (Grid 2 Columns)
-              Row(
-                children: [
-                  Expanded(
-                    child: _EditorPrimaryActionButton(
-                      title: '១. បកប្រែរឿង',
-                      subtitle: 'Transcribe → Gender AI → Gemini',
-                      icon: Icons.translate_rounded,
-                      isLoading: state.isTranslatingPipeline,
-                      gradient: AppColors.primaryGradient,
-                      onPressed: isBusy ? null : _runTranslateStory,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _EditorPrimaryActionButton(
-                      title: '២. បង្កើតសំឡេង',
-                      subtitle: 'Edge TTS Keep-Alive + Cache',
-                      icon: Icons.record_voice_over_rounded,
-                      isLoading: state.isGeneratingVoices,
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF059669), Color(0xFF10B981)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      onPressed: isBusy || project.segments.isEmpty
-                          ? null
-                          : _runGenerateVoices,
-                    ),
-                  ),
-                ],
-              ),
-
-              // Compact inline status / error indicator
-              if (state.editorStatusText.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.cardSurface,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: state.editorErrorMessage != null
-                          ? AppColors.danger.withValues(alpha: 0.6)
-                          : (isBusy
-                              ? AppColors.primaryStart.withValues(alpha: 0.5)
-                              : AppColors.border),
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          if (isBusy)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 8),
-                              child: SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Color(0xFFA78BFA),
-                                ),
-                              ),
-                            )
-                          else if (state.editorErrorMessage != null)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 8),
-                              child: Icon(
-                                Icons.error_outline_rounded,
-                                size: 15,
-                                color: AppColors.danger,
-                              ),
-                            )
-                          else
-                            const Padding(
-                              padding: EdgeInsets.only(right: 8),
-                              child: Icon(
-                                Icons.check_circle_rounded,
-                                size: 15,
-                                color: AppColors.success,
-                              ),
-                            ),
-                          Expanded(
-                            child: Text(
-                              state.editorStatusText,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: state.editorErrorMessage != null
-                                    ? const Color(0xFFFCA5A5)
-                                    : AppColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                          if (isBusy)
-                            Text(
-                              '${(state.editorProgress * 100).round()}%',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFFA78BFA),
-                              ),
-                            )
-                          else if (state.editorErrorMessage != null)
-                            IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              onPressed: state.clearEditorError,
-                              icon: const Icon(
-                                Icons.close_rounded,
-                                size: 16,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                      if (state.editorErrorMessage != null) ...[
-                        const SizedBox(height: 4),
-                        SelectableText(
-                          state.editorErrorMessage!,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            height: 1.35,
-                            color: Color(0xFFFCA5A5),
-                          ),
-                        ),
-                      ],
-                      if (isBusy) ...[
-                        const SizedBox(height: 5),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(99),
-                          child: LinearProgressIndicator(
-                            value: state.editorProgress.clamp(0.03, 1.0),
-                            minHeight: 4,
-                            backgroundColor: AppColors.border,
-                            valueColor: const AlwaysStoppedAnimation<Color>(
-                              AppColors.primaryStart,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 8),
-
-              // SRT List Header
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'បញ្ជីអក្សររត់ SRT (${project.segments.length} ឃ្លាខ្លី)',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.cardSurface,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Text(
-                      _activeSegmentIndex >= 0
-                          ? 'ឃ្លាសកម្ម #${_activeSegmentIndex + 1}'
-                          : '1–3s/ឃ្លា • រក្សា Pitch',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: _activeSegmentIndex >= 0
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: _activeSegmentIndex >= 0
-                            ? const Color(0xFFC4B5FD)
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+          child: _VideoPlayerCard(
+            controller: _videoController,
+            project: project,
+            isMuted: _isMuted,
+            isScrubbing: _isScrubbing,
+            scrubPositionMs: _scrubPositionMs,
+            onToggleMute: () {
+              setState(() => _isMuted = !_isMuted);
+              _videoController?.setVolume(_isMuted ? 0.0 : 1.0);
+            },
+            onScrubStart: (ms) {
+              setState(() {
+                _isScrubbing = true;
+                _scrubPositionMs = ms;
+              });
+            },
+            onScrubChanged: (ms) {
+              setState(() {
+                _isScrubbing = true;
+                _scrubPositionMs = ms;
+              });
+              _updateActiveSegmentForPosition(ms, isScrubbing: true);
+              _videoController?.seekTo(Duration(milliseconds: ms));
+            },
+            onScrubEnd: (ms) {
+              setState(() {
+                _isScrubbing = false;
+                _scrubPositionMs = ms;
+              });
+              _videoController?.seekTo(Duration(milliseconds: ms));
+              _updateActiveSegmentForPosition(ms, isScrubbing: false);
+              state.updateActiveProjectVideoPosition(ms);
+            },
           ),
         ),
 
-        // Dedicated Scrollable SRT List with Strict Two-Way Sync
+        // Scrollable body: Remove Original Voice toggle + 2 Grid Buttons + Status + SRT Cards
         Expanded(
-          child: project.segments.isEmpty
-              ? SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 28,
-                      horizontal: 18,
+          child: ListView.builder(
+            controller: _srtScrollController,
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+            itemCount: 1 + (project.segments.isEmpty ? 1 : project.segments.length),
+            itemBuilder: (context, listIdx) {
+              if (listIdx == 0) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Scrollable Remove Original Voice toggle (keeps background music & ambient SFX!)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.cardSurface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.voice_over_off_rounded,
+                            size: 18,
+                            color: Color(0xFFA78BFA),
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'លុបសំឡេងនិយាយដើម (Remove Voice)',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  'រក្សាតន្ត្រី និងសំឡេងបរិយាកាសដើម',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: project.removeOriginalVoice,
+                            onChanged: (val) => state
+                                .toggleActiveProjectRemoveOriginalVoice(val),
+                          ),
+                        ],
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: AppColors.cardSurface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: const Column(
+
+                    const SizedBox(height: 10),
+
+                    // Scrollable 2 Equal-Width Large Buttons (Grid 2 Columns)
+                    Row(
                       children: [
-                        Icon(
-                          Icons.subtitles_outlined,
-                          size: 38,
-                          color: AppColors.textMuted,
-                        ),
-                        SizedBox(height: 8),
-                        Text(
-                          'មិនទាន់មានបន្ទាត់ SRT នៅឡើយទេ',
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textPrimary,
+                        Expanded(
+                          child: _EditorPrimaryActionButton(
+                            title: '១. បកប្រែរឿង',
+                            subtitle: 'Transcribe → Gender AI → Gemini',
+                            icon: Icons.translate_rounded,
+                            isLoading: state.isTranslatingPipeline,
+                            gradient: AppColors.primaryGradient,
+                            onPressed: isBusy ? null : _runTranslateStory,
                           ),
                         ),
-                        SizedBox(height: 4),
-                        Text(
-                          'ចុច «១. បកប្រែរឿង» ខាងលើ ដើម្បីស្រង់សំឡេង វិភាគភេទ [ប្រុស]/[ស្រី] និងបកប្រែជាភាសាខ្មែរ។',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: AppColors.textSecondary,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _EditorPrimaryActionButton(
+                            title: '២. បង្កើតសំឡេង',
+                            subtitle: 'Khmer Neural TTS + Cache',
+                            icon: Icons.record_voice_over_rounded,
+                            isLoading: state.isGeneratingVoices,
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF059669), Color(0xFF10B981)],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            onPressed: isBusy || project.segments.isEmpty
+                                ? null
+                                : _runGenerateVoices,
                           ),
                         ),
                       ],
                     ),
-                  ),
-                )
-              : ListView.builder(
-                  controller: _srtScrollController,
-                  physics: const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
-                  itemCount: project.segments.length,
-                  itemBuilder: (context, idx) {
-                    final seg = project.segments[idx];
-                    final isActive = idx == _activeSegmentIndex;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Container(
-                        key: _keyForSegment(seg.id),
-                        child: _SrtSegmentCard(
-                          key: ValueKey(seg.id),
-                          segment: seg,
-                          isActiveSynced: isActive,
-                          isPlayingAudio: state.playingSegmentId == seg.id,
-                          onCardTap: () =>
-                              _seekToSegment(project.segments, idx),
-                          onTextChanged: (val) =>
-                              state.updateSegmentKhmerText(seg.id, val),
-                          onToggleGender: () =>
-                              state.toggleSegmentGender(seg.id),
-                          onSpeedChanged: (val) =>
-                              state.updateSegmentSpeed(seg.id, val),
-                          onPlayTap: () async {
-                            try {
-                              await state.playOrStopSegment(seg.id);
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'មិនអាចចាក់សំឡេងឃ្លា #${seg.index} បានទេ៖ $e',
+
+                    // Compact inline status / error indicator
+                    if (state.editorStatusText.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.cardSurface,
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: state.editorErrorMessage != null
+                                ? AppColors.danger.withValues(alpha: 0.6)
+                                : (isBusy
+                                    ? AppColors.primaryStart
+                                        .withValues(alpha: 0.5)
+                                    : AppColors.border),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (isBusy)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 8),
+                                    child: SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFFA78BFA),
+                                      ),
+                                    ),
+                                  )
+                                else if (state.editorErrorMessage != null)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 8),
+                                    child: Icon(
+                                      Icons.error_outline_rounded,
+                                      size: 15,
+                                      color: AppColors.danger,
+                                    ),
+                                  )
+                                else
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 8),
+                                    child: Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 15,
+                                      color: AppColors.success,
+                                    ),
                                   ),
-                                  backgroundColor: AppColors.danger,
+                                Expanded(
+                                  child: Text(
+                                    state.editorStatusText,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: state.editorErrorMessage != null
+                                          ? const Color(0xFFFCA5A5)
+                                          : AppColors.textPrimary,
+                                    ),
+                                  ),
                                 ),
-                              );
-                            }
-                          },
+                                if (isBusy)
+                                  Text(
+                                    '${(state.editorProgress * 100).round()}%',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFA78BFA),
+                                    ),
+                                  )
+                                else if (state.editorErrorMessage != null)
+                                  IconButton(
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
+                                    onPressed: state.clearEditorError,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                      color: AppColors.textMuted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (state.editorErrorMessage != null) ...[
+                              const SizedBox(height: 4),
+                              SelectableText(
+                                state.editorErrorMessage!,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  height: 1.35,
+                                  color: Color(0xFFFCA5A5),
+                                ),
+                              ),
+                            ],
+                            if (isBusy) ...[
+                              const SizedBox(height: 5),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(99),
+                                child: LinearProgressIndicator(
+                                  value: state.editorProgress.clamp(0.03, 1.0),
+                                  minHeight: 4,
+                                  backgroundColor: AppColors.border,
+                                  valueColor:
+                                      const AlwaysStoppedAnimation<Color>(
+                                    AppColors.primaryStart,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                    );
-                  },
+                    ],
+
+                    const SizedBox(height: 12),
+
+                    // SRT List Header
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'បញ្ជីអក្សររត់ SRT (${project.segments.length} ឃ្លាខ្លី)',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.cardSurface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Text(
+                            _activeSegmentIndex >= 0
+                                ? 'ឃ្លាសកម្ម #${_activeSegmentIndex + 1}'
+                                : '1–3s/ឃ្លា • តែសំឡេងនិយាយ',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: _activeSegmentIndex >= 0
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: _activeSegmentIndex >= 0
+                                  ? const Color(0xFFC4B5FD)
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                );
+              }
+
+              if (project.segments.isEmpty) {
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 28,
+                    horizontal: 18,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.cardSurface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: const Column(
+                    children: [
+                      Icon(
+                        Icons.subtitles_outlined,
+                        size: 38,
+                        color: AppColors.textMuted,
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'មិនទាន់មានបន្ទាត់ SRT នៅឡើយទេ',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'ចុច «១. បកប្រែរឿង» ខាងលើ ដើម្បីស្រង់តែសំឡេងតួអង្គនិយាយ វិភាគភេទ [ប្រុស]/[ស្រី] និងបកប្រែជាភាសាខ្មែរ។',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+
+              final idx = listIdx - 1;
+              final seg = project.segments[idx];
+              final isActive = idx == _activeSegmentIndex;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Container(
+                  key: _keyForSegment(seg.id),
+                  child: _SrtSegmentCard(
+                    key: ValueKey(seg.id),
+                    segment: seg,
+                    isActiveSynced: isActive,
+                    isPlayingAudio: state.playingSegmentId == seg.id,
+                    onCardTap: () => _seekToSegment(project.segments, idx),
+                    onTextChanged: (val) =>
+                        state.updateSegmentKhmerText(seg.id, val),
+                    onToggleGender: () => state.toggleSegmentGender(seg.id),
+                    onSpeedChanged: (val) =>
+                        state.updateSegmentSpeed(seg.id, val),
+                    onPlayTap: () async {
+                      try {
+                        await state.playOrStopSegment(seg.id);
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'មិនអាចចាក់សំឡេងឃ្លា #${seg.index} បានទេ៖ $e',
+                            ),
+                            backgroundColor: AppColors.danger,
+                          ),
+                        );
+                      }
+                    },
+                  ),
                 ),
+              );
+            },
+          ),
         ),
       ],
     );
@@ -855,7 +900,6 @@ class _VideoPlayerCard extends StatelessWidget {
   final bool isScrubbing;
   final int scrubPositionMs;
   final VoidCallback onToggleMute;
-  final ValueChanged<bool> onRemoveOriginalVoiceChanged;
   final ValueChanged<int> onScrubStart;
   final ValueChanged<int> onScrubChanged;
   final ValueChanged<int> onScrubEnd;
@@ -867,7 +911,6 @@ class _VideoPlayerCard extends StatelessWidget {
     required this.isScrubbing,
     required this.scrubPositionMs,
     required this.onToggleMute,
-    required this.onRemoveOriginalVoiceChanged,
     required this.onScrubStart,
     required this.onScrubChanged,
     required this.onScrubEnd,
@@ -973,7 +1016,7 @@ class _VideoPlayerCard extends StatelessWidget {
 
           // Player Controls: Play/Pause + Live Scrubbing Seek bar + Mute
           Padding(
-            padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
+            padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
             child: Row(
               children: [
                 IconButton(
@@ -1030,47 +1073,11 @@ class _VideoPlayerCard extends StatelessWidget {
                   tooltip: isMuted ? 'បើកសំឡេង' : 'បិទសំឡេង',
                   onPressed: onToggleMute,
                   icon: Icon(
-                    isMuted || project.removeOriginalVoice
+                    isMuted
                         ? Icons.volume_off_rounded
                         : Icons.volume_up_rounded,
-                    color: isMuted || project.removeOriginalVoice
-                        ? AppColors.danger
-                        : AppColors.textPrimary,
+                    color: isMuted ? AppColors.danger : AppColors.textPrimary,
                     size: 20,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const Divider(height: 1),
-
-          // Toggle Switch: Remove Original Voice
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.voice_over_off_rounded,
-                  size: 16,
-                  color: AppColors.textSecondary,
-                ),
-                const SizedBox(width: 7),
-                const Expanded(
-                  child: Text(
-                    'បិទសំឡេងដើម (Remove Original Voice)',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ),
-                Transform.scale(
-                  scale: 0.88,
-                  child: Switch(
-                    value: project.removeOriginalVoice,
-                    onChanged: onRemoveOriginalVoiceChanged,
                   ),
                 ),
               ],

@@ -40,6 +40,7 @@ class VideoProbeInfo {
   final int height;
   final int durationMs;
   final bool hasAudio;
+  final int audioChannels;
 
   const VideoProbeInfo({
     required this.codec,
@@ -47,6 +48,7 @@ class VideoProbeInfo {
     required this.height,
     required this.durationMs,
     this.hasAudio = true,
+    this.audioChannels = 2,
   });
 
   bool get isHevc {
@@ -68,7 +70,7 @@ class FfmpegService {
   static const String _ultrafastH264Args =
       '-c:v libx264 -preset ultrafast -tune fastdecode -crf 24 -threads 0 -pix_fmt yuv420p';
 
-  /// Inspects video codec, dimensions, and duration via [FFprobeKit].
+  /// Inspects video codec, dimensions, duration, and audio channels via [FFprobeKit].
   Future<VideoProbeInfo> probeVideo(String videoPath) async {
     try {
       final session = await FFprobeKit.getMediaInformation(videoPath);
@@ -86,6 +88,7 @@ class FfmpegService {
       int width = 1920;
       int height = 1080;
       bool hasAudio = false;
+      int audioChannels = 2;
 
       for (final stream in info.getStreams()) {
         final type = (stream.getType() ?? '').toLowerCase();
@@ -95,6 +98,13 @@ class FfmpegService {
           height = stream.getHeight() ?? 1080;
         } else if (type == 'audio') {
           hasAudio = true;
+          final props = stream.getAllProperties();
+          final ch = props?['channels'];
+          if (ch is int && ch > 0) {
+            audioChannels = ch;
+          } else if (ch is String) {
+            audioChannels = int.tryParse(ch) ?? 2;
+          }
         }
       }
 
@@ -105,6 +115,7 @@ class FfmpegService {
         height: height,
         durationMs: (durationSec * 1000).round(),
         hasAudio: hasAudio,
+        audioChannels: audioChannels,
       );
     } catch (_) {
       return const VideoProbeInfo(
@@ -276,6 +287,37 @@ class FfmpegService {
     return MergeStrategy.originalTranscodeMatchFirst;
   }
 
+  /// Builds an FFmpeg audio filter graph that removes ONLY the original
+  /// characters' spoken vocals while preserving background music and ambient
+  /// sound effects (`[orig]` output pad).
+  ///
+  /// - **Stereo (`channels >= 2`)**: Preserves low bass (< 160 Hz) + cancels
+  ///   center-panned dialogue (`L - 0.95*R`, `R - 0.95*L`) above 160 Hz with
+  ///   gentle vocal-formant notch EQ so stereo music & ambient SFX stay rich.
+  /// - **Mono (`channels <= 1`)**: Attenuates human speech formant bands
+  ///   (`350Hz`, `1000Hz`, `2400Hz`) instead of muting the entire track.
+  static String buildVocalRemovalFilter({
+    required int audioChannels,
+    double bgVolume = 0.72,
+  }) {
+    final vol = bgVolume.toStringAsFixed(2);
+    if (audioChannels >= 2) {
+      return '[0:a]asplit=2[a_low][a_hi];'
+          '[a_low]lowpass=f=160,volume=0.80[bass];'
+          '[a_hi]highpass=f=160,'
+          'pan=stereo|c0=c0-0.95*c1|c1=c1-0.95*c0,'
+          'equalizer=f=1000:t=q:w=1.2:g=-6,'
+          'equalizer=f=2400:t=q:w=1.2:g=-5,'
+          'volume=0.88[sides];'
+          '[bass][sides]amix=inputs=2:duration=first:normalize=0,'
+          'volume=$vol[orig]';
+    }
+    return '[0:a]equalizer=f=350:t=q:w=1.0:g=-8,'
+        'equalizer=f=1000:t=q:w=0.8:g=-16,'
+        'equalizer=f=2400:t=q:w=1.0:g=-14,'
+        'volume=0.38[orig]';
+  }
+
   /// Checks whether a dubbed audio track exists on disk and contains audio data.
   static bool isValidAudioFile(String? path) {
     if (path == null || path.isEmpty) return false;
@@ -293,7 +335,8 @@ class FfmpegService {
     return outPath;
   }
 
-  /// Exports the final dubbed video with Khmer audio overlay, pitch-preserving
+  /// Exports the final dubbed video with Khmer audio overlay, vocal-only
+  /// original voice removal (preserving music & ambient SFX), pitch-preserving
   /// speed alignment, live FFmpeg progress updates, and fast `ultrafast` H.265 → H.264.
   Future<String> exportDubbedVideo({
     required VideoProject project,
@@ -361,31 +404,54 @@ class FfmpegService {
     final String cmd;
     if (!hasDubbedAudio) {
       // No dubbed audio file on disk -> NEVER pass a second `-i` input!
-      final audioArgs = !probe.hasAudio || (removeOriginalVoice && !keepBackgroundMusic)
-          ? '-an'
-          : '-c:a aac -b:a 192k -ar 48000 -ac 2';
-      cmd =
-          '-y -i ${_quote(project.videoPath)} -map 0:v:0 ${audioArgs == '-an' ? '-an' : '-map 0:a:0? $audioArgs'} '
-          '$videoCodecArgs -movflags +faststart ${_quote(outPath)}';
-    } else {
-      final includeOriginalAudio =
-          probe.hasAudio && (!removeOriginalVoice || keepBackgroundMusic);
-
-      if (includeOriginalAudio) {
-        final origVolume = keepBackgroundMusic ? 0.16 : 0.30;
-        cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-            '-filter_complex "[0:a]volume=$origVolume[orig];'
-            '[1:a]volume=1.15[dub];'
-            '[orig][dub]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]" '
-            '-map 0:v:0 -map "[aout]" $videoCodecArgs '
+      if (!probe.hasAudio) {
+        cmd = '-y -i ${_quote(project.videoPath)} -map 0:v:0 -an '
+            '$videoCodecArgs -movflags +faststart ${_quote(outPath)}';
+      } else if (removeOriginalVoice) {
+        // Remove ONLY original character vocals while keeping music & ambient SFX!
+        final vocalFilter = buildVocalRemovalFilter(
+          audioChannels: probe.audioChannels,
+          bgVolume: 0.85,
+        );
+        cmd = '-y -i ${_quote(project.videoPath)} '
+            '-filter_complex "$vocalFilter" '
+            '-map 0:v:0 -map "[orig]" $videoCodecArgs '
             '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
             '${_quote(outPath)}';
       } else {
-        cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-            '-map 0:v:0 -map 1:a:0 $videoCodecArgs '
-            '-c:a aac -b:a 192k -ar 48000 -ac 2 -shortest -movflags +faststart '
+        cmd = '-y -i ${_quote(project.videoPath)} -map 0:v:0 -map 0:a:0? '
+            '$videoCodecArgs -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
             '${_quote(outPath)}';
       }
+    } else if (!probe.hasAudio) {
+      cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
+          '-map 0:v:0 -map 1:a:0 $videoCodecArgs '
+          '-c:a aac -b:a 192k -ar 48000 -ac 2 -shortest -movflags +faststart '
+          '${_quote(outPath)}';
+    } else if (removeOriginalVoice) {
+      // Remove ONLY spoken character vocals from [0:a], PRESERVING background music
+      // and ambient sound effects cleanly underneath the Khmer dubbed voice!
+      final vocalRemoval = buildVocalRemovalFilter(
+        audioChannels: probe.audioChannels,
+        bgVolume: keepBackgroundMusic ? 0.82 : 0.72,
+      );
+      cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
+          '-filter_complex "$vocalRemoval;'
+          '[1:a]volume=1.25[dub];'
+          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]" '
+          '-map 0:v:0 -map "[aout]" $videoCodecArgs '
+          '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
+          '${_quote(outPath)}';
+    } else {
+      // Keep original audio softly ducked under Khmer dubbing.
+      final origVolume = keepBackgroundMusic ? 0.25 : 0.35;
+      cmd = '-y -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
+          '-filter_complex "[0:a]volume=$origVolume[orig];'
+          '[1:a]volume=1.20[dub];'
+          '[orig][dub]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]" '
+          '-map 0:v:0 -map "[aout]" $videoCodecArgs '
+          '-c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart '
+          '${_quote(outPath)}';
     }
 
     final session = await _executeAsyncWithLogs(

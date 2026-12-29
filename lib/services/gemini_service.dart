@@ -176,13 +176,14 @@ class GeminiService {
     const mimeType = 'audio/wav';
 
     const prompt = '''
-Transcribe all spoken dialogue in this audio with accurate millisecond timestamps.
+Transcribe ONLY actual human spoken dialogue in this audio with accurate millisecond timestamps.
 CRITICAL REQUIREMENTS:
-1. Split dialogue into SHORT natural spoken phrases lasting about 1 to 3 seconds each (1000ms to 3000ms per line) so voice dubbing can match lip movement accurately. Never output long paragraphs in a single item.
-2. Detect speaker voice gender for each phrase: "male" or "female".
-3. Return ONLY a strict JSON array matching this exact schema:
+1. STRICTLY SKIP ALL non-speech sections: DO NOT output background music, sad/dramatic music, sound effects, breathing, sighs, laughter, crying, footsteps, or silence. NEVER output labels like "(sad music)", "[music]", "(BGM)", "(sighs)", "♪", etc. If nobody is speaking words during a music section, output NOTHING for that time range.
+2. Split spoken dialogue into SHORT natural phrases lasting about 1 to 3 seconds each (1000ms to 3000ms per line) so voice dubbing matches lip movement accurately.
+3. Detect speaker voice gender for each spoken phrase: "male" or "female".
+4. Return ONLY a strict JSON array matching this exact schema:
 [
-  {"start_ms": 0, "end_ms": 2100, "text": "Original spoken text", "gender": "male"}
+  {"start_ms": 0, "end_ms": 2100, "text": "Original spoken words only", "gender": "male"}
 ]
 ''';
 
@@ -220,7 +221,7 @@ CRITICAL REQUIREMENTS:
       final startMs = (item['start_ms'] as num?)?.toInt() ?? (i * 2200);
       final endMs = (item['end_ms'] as num?)?.toInt() ?? (startMs + 2000);
       final text = (item['text'] as String? ?? '').trim();
-      if (text.isEmpty) continue;
+      if (text.isEmpty || SrtSegmenter.isNonSpeechCue(text)) continue;
 
       rawSegments.add(
         SrtSegment(
@@ -240,7 +241,7 @@ CRITICAL REQUIREMENTS:
 
   /// Translates pending SRT segments into natural spoken Khmer in large 35-line
   /// JSON batches using `gemini-3.1-flash-lite`, skipping already-translated
-  /// lines for instant checkpoint resume and caching batches by content hash.
+  /// lines for instant checkpoint resume and filtering out any non-speech cues.
   Future<List<SrtSegment>> translateSegmentsToKhmer({
     required List<SrtSegment> segments,
     required List<GeminiApiKey> keys,
@@ -249,10 +250,11 @@ CRITICAL REQUIREMENTS:
     void Function(int completed, int total, List<SrtSegment> partial)?
         onBatchCompleted,
   }) async {
-    if (segments.isEmpty) return [];
+    final cleanedInput = SrtSegmenter.filterNonSpeechSegments(segments);
+    if (cleanedInput.isEmpty) return [];
 
     const int batchSize = 35; // 25–40 lines per single API request
-    final List<SrtSegment> translated = List<SrtSegment>.from(segments);
+    final List<SrtSegment> translated = List<SrtSegment>.from(cleanedInput);
 
     // Only translate segments that do NOT already have Khmer text (resume-safe!).
     final List<int> pendingIndices = [
@@ -287,12 +289,13 @@ CRITICAL REQUIREMENTS:
 
       final prompt = '''
 You are a professional Khmer movie & video dubbing script translator.
-Translate each item into natural, idiomatic, spoken Khmer (ភាសាខ្មែរនិយាយធម្មជាតិ) suitable for voice dubbing.
+Translate each spoken dialogue line into natural, idiomatic, spoken Khmer (ភាសាខ្មែរនិយាយធម្មជាតិ) suitable for voice dubbing.
 RULES:
 1. Keep each Khmer line concise so it can be spoken comfortably within its `duration_ms` (1–3 seconds).
 2. Respect the speaker `gender` ("male" / "female") for natural Khmer pronouns and tone.
-3. Preserve exact `index` values. Do NOT merge or drop items.
-4. Return ONLY a strict JSON array:
+3. If an input item is ONLY a music/sound-effect description (e.g., "(sad music)", "[BGM]"), return an EMPTY string "" for its `khmer` field. NEVER output "(តន្ត្រី...)" or sound descriptions.
+4. Preserve exact `index` values. Do NOT merge lines.
+5. Return ONLY a strict JSON array:
 [{"index": 1, "khmer": "អត្ថបទបកប្រែជាភាសាខ្មែរ"}]
 
 Input JSON:
@@ -334,23 +337,29 @@ ${jsonEncode(payload)}
       for (final listIdx in sliceIndices) {
         final seg = translated[listIdx];
         final khmer = khmerByIndex[seg.index];
-        if (khmer != null && khmer.isNotEmpty) {
+        if (khmer != null &&
+            khmer.isNotEmpty &&
+            !SrtSegmenter.isNonSpeechCue(khmer)) {
           translated[listIdx] = seg.copyWith(
             khmerText: khmer,
             clearTtsAudioPath: true,
           );
+        } else if (khmer != null && khmer.isEmpty) {
+          // Model explicitly flagged this cue as music/SFX -> clear so filter drops it.
+          translated[listIdx] = seg.copyWith(originalText: '', khmerText: '');
         }
       }
 
       completedSoFar += sliceIndices.length;
+      final cleanedPartial = SrtSegmenter.filterNonSpeechSegments(translated);
       onBatchCompleted?.call(
         completedSoFar,
         translated.length,
-        List<SrtSegment>.from(translated),
+        cleanedPartial,
       );
     }
 
-    return translated;
+    return SrtSegmenter.filterNonSpeechSegments(translated);
   }
 
   List<Map<String, dynamic>> _extractJsonList(String rawText) {

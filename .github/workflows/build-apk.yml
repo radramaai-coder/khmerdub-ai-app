@@ -32,6 +32,22 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Configure persistent Android release keystore
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/khmerdub-release.jks
+          cat << EOF > android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=khmerdub-release.jks
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -58,15 +74,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.1.0)
+      - name: Publish APK to GitHub Release (v1.2.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.1.0 >/dev/null 2>&1; then
-            gh release upload v1.1.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.2.0 >/dev/null 2>&1; then
+            gh release upload v1.2.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.1.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.1.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.1.0: Fixed Edge TTS 403 with portless WSS + 143 GEC + keep-alive pool, strict two-way SRT scrubbing sync, Android Foreground Service + Wakelock, Gallery saving to Movies/KhmerDubAI, 10x ultrafast FFmpeg + 35-line Gemini batching + Isolates, and 2x auto-retry checkpoint resume with Batch red error badges."
+            gh release create v1.2.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.2.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.2.0: Fixed Khmer TTS voice synthesis (Gemini Neural TTS + HTTP 200 Google Khmer fallback), vocal-only removal keeping background music & ambient SFX, dialogue-only transcription filtering music cues, scrollable Editor UI keeping only Video Player pinned, and persistent release keystore signing for seamless future in-place APK updates."
           fi

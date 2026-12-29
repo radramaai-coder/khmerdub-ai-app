@@ -7,13 +7,73 @@ class SrtSegmenter {
   static const int targetPhraseMs = 2400;
   static const int maxPhraseMs = 3100;
 
-  /// Splits overly long segments (> ~3.1s) into concise 1–3 second phrases
-  /// along punctuation or word boundaries while preserving proportional timing.
+  static final RegExp _pureBracketedCue = RegExp(
+    r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',
+  );
+
+  static final RegExp _nonSpeechKeywords = RegExp(
+    r'(music|bgm|sound\s*effect|sfx|instrumental|applause|cheering|laughter|sighs?|groans?|crying|sobbing|silence|no\s*speech|background\s*noise|តន្ត្រី|ភ្លេង|សំឡេងផ្ទៃខាងក្រោយ|សំឡេងរំខាន|គ្មានសំឡេង|ដកដង្ហើម|សើច|យំ|音乐|背景音乐|配乐|音效|掌声|笑声|哭声|沉默|无声)',
+    caseSensitive: false,
+  );
+
+  /// Returns true when [text] is purely a music, BGM, silence, or sound-effect
+  /// annotation (such as `(តន្ត្រីសោកសៅ)`, `[sad music]`, `♪ ... ♪`) rather than
+  /// actual character spoken dialogue.
+  static bool isNonSpeechCue(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return true;
+    if (trimmed.contains('♪') || trimmed.contains('♫') || trimmed.contains('🎵')) {
+      return true;
+    }
+    if (_pureBracketedCue.hasMatch(trimmed)) {
+      return true;
+    }
+    // Strip outer brackets/punctuation and check if the entire cue is a music/SFX label.
+    final stripped = trimmed
+        .replaceAll(RegExp(r'^[\(\[\{（【\-\s]+|[\)\]\}\）】\-\s.!។]+$'), '')
+        .trim();
+    if (stripped.isEmpty) return true;
+    if (stripped.length <= 40 && _nonSpeechKeywords.hasMatch(stripped)) {
+      // If originally wrapped in parentheses/brackets OR very short pure music phrase, drop it.
+      final hadBrackets = RegExp(r'[\(\[\（\【]').hasMatch(trimmed);
+      if (hadBrackets || stripped.split(RegExp(r'\s+')).length <= 3) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Removes non-speech / music-only segments and re-indexes remaining dialogue cleanly.
+  static List<SrtSegment> filterNonSpeechSegments(List<SrtSegment> input) {
+    final List<SrtSegment> spokenOnly = [];
+    int idx = 1;
+    for (final seg in input) {
+      final orig = seg.originalText.trim();
+      final kh = seg.khmerText.trim();
+      // Drop if Khmer text is a non-speech cue, or if no Khmer text and original is a non-speech cue.
+      if (kh.isNotEmpty && isNonSpeechCue(kh)) continue;
+      if (orig.isNotEmpty && isNonSpeechCue(orig)) continue;
+      if (orig.isEmpty && kh.isEmpty) continue;
+
+      spokenOnly.add(
+        seg.copyWith(
+          id: 'seg_${idx}_${seg.startMs}',
+          index: idx,
+        ),
+      );
+      idx++;
+    }
+    return spokenOnly;
+  }
+
+  /// Filters out music-only/non-speech cues and splits overly long segments (> ~3.1s)
+  /// into concise 1–3 second phrases along punctuation or word boundaries.
   static List<SrtSegment> enforceShortPhrases(List<SrtSegment> input) {
+    final filtered = filterNonSpeechSegments(input);
     final List<SrtSegment> result = [];
     int runningIndex = 1;
 
-    for (final seg in input) {
+    for (final seg in filtered) {
       final cleanedOrig = seg.originalText.trim();
       final cleanedKhmer = seg.khmerText.trim();
       final duration = seg.endMs - seg.startMs;

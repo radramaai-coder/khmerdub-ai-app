@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -22,7 +23,38 @@ import 'package:khmerdub_ai/services/gender_ai_service.dart';
 import 'package:khmerdub_ai/services/srt_segmenter.dart';
 
 void main() {
-  group('SrtSegmenter (Short 1–3s Phrases & SRT)', () {
+  group('SrtSegmenter (Short 1–3s Phrases, Dialogue-Only Music Filter & SRT)', () {
+    test('filters out music-only and sound-effect cues like (តន្ត្រីសោកសៅ)', () {
+      expect(SrtSegmenter.isNonSpeechCue('(តន្ត្រីសោកសៅ)'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('[sad music]'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('♪ Music playing ♪'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('(BGM)'), isTrue);
+      expect(SrtSegmenter.isNonSpeechCue('សួស្តីអ្នកទាំងអស់គ្នា'), isFalse);
+
+      const input = [
+        SrtSegment(
+          id: '1',
+          index: 1,
+          startMs: 0,
+          endMs: 2000,
+          originalText: '(sad music)',
+          khmerText: '(តន្ត្រីសោកសៅ)',
+        ),
+        SrtSegment(
+          id: '2',
+          index: 2,
+          startMs: 2500,
+          endMs: 4500,
+          originalText: 'We must leave now.',
+          khmerText: 'យើងត្រូវចាកចេញឥឡូវនេះ។',
+        ),
+      ];
+      final cleaned = SrtSegmenter.filterNonSpeechSegments(input);
+      expect(cleaned.length, 1);
+      expect(cleaned.first.index, 1);
+      expect(cleaned.first.khmerText, 'យើងត្រូវចាកចេញឥឡូវនេះ។');
+    });
+
     test('splits long segment (>3.1s) into short 1-3s phrases', () {
       const longSeg = SrtSegment(
         id: '1',
@@ -67,7 +99,18 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, 10x Ultrafast & Original Resolution Merge', () {
+  group('FfmpegService Codec, Vocal-Only Removal & Original Resolution Merge', () {
+    test('builds stereo vocal-removal filter preserving low bass and stereo music/SFX', () {
+      final stereoFilter = FfmpegService.buildVocalRemovalFilter(audioChannels: 2);
+      expect(stereoFilter, contains('lowpass=f=160'));
+      expect(stereoFilter, contains('c0-0.95*c1'));
+      expect(stereoFilter, contains('[orig]'));
+
+      final monoFilter = FfmpegService.buildVocalRemovalFilter(audioChannels: 1);
+      expect(monoFilter, contains('equalizer=f=1000'));
+      expect(monoFilter, contains('[orig]'));
+    });
+
     test('forces H.265/HEVC to libx264 ultrafast fastdecode -threads 0 without scaling', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
@@ -130,43 +173,22 @@ void main() {
         equals(MergeStrategy.originalTranscodeNoScale),
       );
     });
-
-    test('decideMergeStrategy preserves first video resolution when dimensions differ', () {
-      const probes = [
-        VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 5000),
-        VideoProbeInfo(codec: 'h264', width: 720, height: 1280, durationMs: 6000),
-      ];
-      expect(
-        FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
-        equals(MergeStrategy.originalTranscodeMatchFirst),
-      );
-    });
   });
 
-  group('EdgeTtsService WebSocket URL, Sec-MS-GEC & Headers (Fix 403)', () {
-    test('builds clean portless wss URL with Sec-MS-GEC-Version 1-143.0.3650.75', () {
-      final uri = EdgeTtsService.buildWebSocketUri(
-        connectionId: 'abcdef0123456789abcdef0123456789',
-        nowUtc: DateTime.utc(2026, 12, 29, 8, 50, 12),
-      );
-      final urlStr = uri.toString();
-      expect(urlStr, startsWith('wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?'));
-      expect(urlStr, isNot(contains(':0')));
-      expect(uri.queryParameters['Sec-MS-GEC-Version'], equals('1-143.0.3650.75'));
-      expect(uri.queryParameters['TrustedClientToken'], equals(EdgeTtsService.trustedClientToken));
-      final gec = uri.queryParameters['Sec-MS-GEC']!;
-      expect(gec.length, equals(64));
-      expect(gec, equals(gec.toUpperCase()));
+  group('EdgeTtsService Dual Khmer Neural Engine & WAV Wrapping', () {
+    test('maps Khmer Male/Female voices cleanly to Gemini neural voices', () {
+      expect(EdgeTtsService.mapToGeminiVoiceName('km-KH-PisethNeural'), equals('Charon'));
+      expect(EdgeTtsService.mapToGeminiVoiceName('km-KH-SreymomNeural'), equals('Kore'));
+      expect(EdgeTtsService.isMaleVoiceOption('km-KH-PisethNeural'), isTrue);
+      expect(EdgeTtsService.isMaleVoiceOption('km-KH-SreymomNeural'), isFalse);
     });
 
-    test('includes full Edge-like headers', () {
-      final headers = EdgeTtsService.buildRequestHeaders();
-      expect(headers['Origin'], equals('chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold'));
-      expect(headers['User-Agent'], contains('Edg/143.0.3650.75'));
-      expect(headers['Accept-Encoding'], equals('gzip, deflate, br'));
-      expect(headers['Accept-Language'], equals('en-US,en;q=0.9'));
-      expect(headers['Pragma'], equals('no-cache'));
-      expect(headers['Cache-Control'], equals('no-cache'));
+    test('wraps raw 16-bit PCM bytes into a valid 44-byte RIFF WAVE header', () {
+      final pcm = Uint8List(480);
+      final wav = EdgeTtsService.wrapPcm16AsWav(pcm, sampleRate: 24000);
+      expect(wav.length, equals(44 + 480));
+      expect(String.fromCharCodes(wav.sublist(0, 4)), equals('RIFF'));
+      expect(String.fromCharCodes(wav.sublist(8, 12)), equals('WAVE'));
     });
 
     test('generates deterministic SHA-256 cache keys & SSML rate', () {
@@ -195,7 +217,6 @@ void main() {
       ];
       expect(EditorScreen.findActiveSegmentIndex(segs, 500), equals(-1));
       expect(EditorScreen.findActiveSegmentIndex(segs, 1500), equals(0));
-      // Gap between segment 0 (ends 2500) and segment 1 (starts 4000) keeps index 0!
       expect(EditorScreen.findActiveSegmentIndex(segs, 3200), equals(0));
       expect(EditorScreen.findActiveSegmentIndex(segs, 4000), equals(1));
       expect(EditorScreen.findActiveSegmentIndex(segs, 12000), equals(2));

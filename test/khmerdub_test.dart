@@ -1526,4 +1526,51 @@ void main() {
       expect(kExpired500.isCooldownElapsed(now), isTrue);
     });
   });
+
+  group('v2.9.0 Blur Bar Integer Pixels & 0%/100% Speech Gate', () {
+    test('buildVideoOverlayFilter produces safe integer crop/overlay bounds without escaped commas', () {
+      final filter = FfmpegService.buildVideoOverlayFilter(
+        const VideoOverlaySettings(
+          blurBarEnabled: true,
+          blurBarY: 0.90,
+          blurBarHeight: 0.13,
+          blurBarStrength: 22,
+        ),
+        sourceWidth: 1080,
+        sourceHeight: 1920,
+      );
+      expect(filter, isNotNull);
+      expect(filter, isNot(contains(r'\,')));
+      expect(filter, contains('crop=1080:250:0:1670'));
+      expect(filter, contains('overlay=0:1670[vout]'));
+      expect(filter, contains('boxblur=luma_radius=20:'));
+    });
+
+    test('buildSpeechZeroGate100BgFilter mutes to 0 during speech and restores 100% outside', () {
+      const segs = [
+        SrtSegment(
+          id: 's1',
+          index: 1,
+          startMs: 1000,
+          endMs: 2500,
+          originalText: 'a',
+          khmerText: 'ក',
+        ),
+        SrtSegment(
+          id: 's2',
+          index: 2,
+          startMs: 5000,
+          endMs: 6200,
+          originalText: 'b',
+          khmerText: 'ខ',
+        ),
+      ];
+      final filter = FfmpegService.buildSpeechZeroGate100BgFilter(segs);
+      expect(filter, startsWith("[0:a]volume=0:enable='"));
+      expect(filter, contains('between(t,1.000,2.540)+between(t,5.000,6.240)'));
+      expect(filter, isNot(contains('volume=0.32')));
+      expect(filter, endsWith('[orig]'));
+      expect(OriginalAudioMode.muteSpeechKeep100Bg.title, contains('100%'));
+    });
+  });
 }

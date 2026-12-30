@@ -351,7 +351,14 @@ class FfmpegService {
   /// (`eq=brightness=...:contrast=...:saturation=...`) and the **Blur Bar**
   /// (`crop` + `boxblur` + `overlay`) permanently into the exported video while
   /// preserving exact original resolution (`iw × ih`).
-  static String? buildVideoOverlayFilter(VideoOverlaySettings? overlay) {
+  ///
+  /// Uses pre-computed even integer pixel bounds and clamped `boxblur` radii
+  /// so FFmpeg NEVER fails with `Invalid argument` on narrow bars or odd heights.
+  static String? buildVideoOverlayFilter(
+    VideoOverlaySettings? overlay, {
+    int? sourceWidth,
+    int? sourceHeight,
+  }) {
     if (overlay == null) return null;
     final hasColor = overlay.hasColorAdjustments;
     final hasBlur = overlay.blurBarEnabled;
@@ -367,14 +374,89 @@ class FfmpegService {
       return '[0:v:0]$eqFilter[vout]';
     }
 
-    final yFrac = overlay.blurBarY.clamp(0.0, 0.90).toStringAsFixed(4);
-    final hFrac = overlay.blurBarHeight.clamp(0.05, 0.28).toStringAsFixed(4);
-    final radius = overlay.blurBarStrength.round().clamp(4, 24);
-    final prep = eqFilter != null ? '[0:v:0]$eqFilter,split[vmain][vbsrc]' : '[0:v:0]split[vmain][vbsrc]';
+    final yFrac = overlay.blurBarY.clamp(0.0, 0.90);
+    final hFrac = overlay.blurBarHeight.clamp(0.05, 0.28);
+    final rawRadius = overlay.blurBarStrength.round().clamp(2, 20);
+    final prep = eqFilter != null
+        ? '[0:v:0]$eqFilter,split[vmain][vbsrc]'
+        : '[0:v:0]split[vmain][vbsrc]';
+
+    if (sourceWidth != null &&
+        sourceHeight != null &&
+        sourceWidth >= 16 &&
+        sourceHeight >= 16) {
+      final int w = (sourceWidth ~/ 2) * 2;
+      final int h = (sourceHeight ~/ 2) * 2;
+      final int barH = ((h * hFrac).round().clamp(16, h) ~/ 2) * 2;
+      final int maxY = math.max(0, h - barH);
+      final int barY = ((h * yFrac).round().clamp(0, maxY) ~/ 2) * 2;
+      final int maxLuma = math.max(2, (math.min(w, barH) ~/ 4) - 1);
+      final int lumaR = rawRadius.clamp(2, maxLuma);
+      final int chromaR = math.max(1, math.min(lumaR ~/ 2, (math.min(w, barH) ~/ 8) - 1));
+      return '$prep;'
+          '[vbsrc]crop=$w:$barH:0:$barY,'
+          'boxblur=luma_radius=$lumaR:luma_power=2:chroma_radius=$chromaR:chroma_power=2[vblur];'
+          '[vmain][vblur]overlay=0:$barY[vout]';
+    }
+
+    // Safe expression fallback if dimensions were not probed
+    final safeR = rawRadius.clamp(2, 10);
+    final yStr = yFrac.toStringAsFixed(4);
+    final hStr = hFrac.toStringAsFixed(4);
     return '$prep;'
-        '[vbsrc]crop=iw:max(4\\,trunc(ih*$hFrac/2)*2):0:trunc(ih*$yFrac/2)*2,'
-        'boxblur=luma_radius=$radius:luma_power=2:chroma_radius=${math.max(2, radius ~/ 2)}:chroma_power=2[vblur];'
-        '[vmain][vblur]overlay=0:trunc(ih*$yFrac/2)*2[vout]';
+        '[vbsrc]crop=iw:trunc(ih*$hStr/2)*2:0:trunc(ih*$yStr/2)*2,'
+        'boxblur=luma_radius=$safeR:luma_power=1:chroma_radius=2:chroma_power=1[vblur];'
+        '[vmain][vblur]overlay=0:trunc(ih*$yStr/2)*2[vout]';
+  }
+
+  /// Hard dialogue gate: mutes original video audio to **exact `0`** during every
+  /// spoken dialogue segment, and immediately restores **100% (`1.0`)** original
+  /// audio outside spoken dialogue (BGM, SFX, singing completely untouched!).
+  static String buildSpeechZeroGate100BgFilter(
+    List<SrtSegment> segments, {
+    int tailHoldMs = 40,
+    int mergeGapMs = 30,
+    int maxWindowsPerFilter = 25,
+  }) {
+    final validWindows = <(int, int)>[];
+    for (final seg in segments) {
+      if (seg.endMs > seg.startMs) {
+        final int holdEnd = seg.endMs + (tailHoldMs > 0 ? tailHoldMs : 0);
+        validWindows.add((math.max(0, seg.startMs), holdEnd));
+      }
+    }
+    if (validWindows.isEmpty) {
+      return '[0:a]anull[orig]';
+    }
+
+    validWindows.sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final win in validWindows) {
+      if (merged.isEmpty) {
+        merged.add(win);
+      } else {
+        final prev = merged.last;
+        if (win.$1 <= prev.$2 + mergeGapMs) {
+          merged[merged.length - 1] = (prev.$1, math.max(prev.$2, win.$2));
+        } else {
+          merged.add(win);
+        }
+      }
+    }
+
+    final step = maxWindowsPerFilter.clamp(1, 50);
+    final gates = <String>[];
+    for (int i = 0; i < merged.length; i += step) {
+      final batch = merged.sublist(i, math.min(i + step, merged.length));
+      final expr = batch
+          .map(
+            (w) =>
+                'between(t,${(w.$1 / 1000.0).toStringAsFixed(3)},${(w.$2 / 1000.0).toStringAsFixed(3)})',
+          )
+          .join('+');
+      gates.add("volume=0:enable='$expr'");
+    }
+    return '[0:a]${gates.join(',')}[orig]';
   }
 
   static String buildVideoCodecArgs({
@@ -744,6 +826,14 @@ class FfmpegService {
             '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
             '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
             '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
+      } else if (effectiveMode == OriginalAudioMode.muteSpeechKeep100Bg) {
+        final zeroGateFilter = buildSpeechZeroGate100BgFilter(project.segments);
+        cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
+            '-filter_complex "$zeroGateFilter;'
+            '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
+            '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
+            '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
       } else {
         // Ducking 20%: original audio drops to 20% while Khmer speaks!
         final duckFilter = buildDucking20Filter(
@@ -827,12 +917,16 @@ class FfmpegService {
             ? project.originalAudioMode
             : OriginalAudioMode.ducking20);
     final hasNoVocals = isValidAudioFile(noVocalsWavPath);
-    final overlayFilter = buildVideoOverlayFilter(videoOverlay);
-    final bool hasOverlay = overlayFilter != null;
 
     onProgress?.call(0.06, 'កំពុងត្រួតពិនិត្យវីដេអូដើម (FFprobe)...');
     final probe = await probeVideo(project.videoPath);
     _throwIfCancelled(isCancelled);
+    final overlayFilter = buildVideoOverlayFilter(
+      videoOverlay,
+      sourceWidth: probe.width,
+      sourceHeight: probe.height,
+    );
+    final bool hasOverlay = overlayFilter != null;
     final isHevc = probe.isHevc || project.isHevc;
     final isH264 = probe.isH264 && !isHevc;
 
@@ -974,6 +1068,14 @@ class FfmpegService {
           );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
               '-filter_complex "$vPrefix$gatedFilter;'
+              '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
+              '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
+              '$vMap -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
+        } else if (effectiveMode == OriginalAudioMode.muteSpeechKeep100Bg) {
+          final zeroGateFilter = buildSpeechZeroGate100BgFilter(project.segments);
+          return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
+              '-filter_complex "$vPrefix$zeroGateFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
               '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '

@@ -103,6 +103,9 @@ enum OriginalAudioMode {
   /// Mute original audio 100% — output pure Khmer dubbed voice only.
   muteAll,
 
+  /// Mute original audio to 0% strictly during dialogue, then restore 100% original audio outside speech.
+  muteSpeechKeep100Bg,
+
   /// Duck original audio down to 20% while Khmer characters speak.
   ducking20;
 
@@ -112,6 +115,8 @@ enum OriginalAudioMode {
         return 'លុបតែសំឡេងនិយាយ (ទុក BGM & SFX)';
       case OriginalAudioMode.muteAll:
         return 'បិទសំឡេងដើមទាំងស្រុង (Mute All)';
+      case OriginalAudioMode.muteSpeechKeep100Bg:
+        return 'បិទ 0% ពេលនិយាយ • ទុកដើម 100%';
       case OriginalAudioMode.ducking20:
         return 'រក្សាសំឡេងដើមតិចៗ (Ducking 20%)';
     }
@@ -123,6 +128,8 @@ enum OriginalAudioMode {
         return 'ទុក BGM & SFX';
       case OriginalAudioMode.muteAll:
         return 'Mute All';
+      case OriginalAudioMode.muteSpeechKeep100Bg:
+        return '0% និយាយ / 100% ដើម';
       case OriginalAudioMode.ducking20:
         return 'Ducking 20%';
     }
@@ -134,6 +141,8 @@ enum OriginalAudioMode {
         return 'លាយ no_vocals.wav ជាមួយ Edge TTS (amix=normalize=0 + alimiter)';
       case OriginalAudioMode.muteAll:
         return 'ទុកតែសំឡេងខ្មែរសុទ្ធ គ្មានសំឡេងដើម';
+      case OriginalAudioMode.muteSpeechKeep100Bg:
+        return 'ពេលតួអង្គនិយាយបិទដល់ 0% • ហួសកន្លែងនិយាយមកដើមវិញ 100%';
       case OriginalAudioMode.ducking20:
         return 'បន្ថយសំឡេងដើមមក 20% ពេលតួអង្គខ្មែរនិយាយ';
     }

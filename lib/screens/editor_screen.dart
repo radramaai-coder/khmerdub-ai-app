@@ -1717,7 +1717,9 @@ class _EditorScreenState extends State<EditorScreen>
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w500,
                                       color: state.editorErrorMessage != null
-                                          ? const Color(0xFFFCA5A5)
+                                          ? (AppPalette.of(context).isDark
+                                              ? const Color(0xFFFCA5A5)
+                                              : AppColors.danger)
                                           : AppPalette.of(context).textPrimary,
                                     ),
                                   ),
@@ -1737,7 +1739,10 @@ class _EditorScreenState extends State<EditorScreen>
                                     style: TextButton.styleFrom(
                                       backgroundColor:
                                           AppColors.danger.withValues(alpha: 0.16),
-                                      foregroundColor: const Color(0xFFFCA5A5),
+                                      foregroundColor:
+                                          AppPalette.of(context).isDark
+                                              ? const Color(0xFFFCA5A5)
+                                              : AppColors.danger,
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
                                         vertical: 4,
@@ -1774,10 +1779,12 @@ class _EditorScreenState extends State<EditorScreen>
                               const SizedBox(height: 4),
                               SelectableText(
                                 state.editorErrorMessage!,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11,
                                   height: 1.35,
-                                  color: Color(0xFFFCA5A5),
+                                  color: AppPalette.of(context).isDark
+                                      ? const Color(0xFFFCA5A5)
+                                      : AppColors.danger,
                                 ),
                               ),
                               const SizedBox(height: 8),

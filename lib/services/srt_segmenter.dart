@@ -15,6 +15,7 @@ class SrtSegmenter {
   static const int idealTargetChars = 50;
   static const int maxPhraseChars = 105;
   static const int maxMergeGapMs = 450;
+  static const int pauseSplitThresholdMs = 850;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',
@@ -312,6 +313,11 @@ class SrtSegmenter {
 
     return result;
   }
+
+  /// Splits [text] into [targetChunks] natural clauses (preferring sentence/clause
+  /// punctuation across Khmer, CJK, and Latin scripts before falling back to words/runes).
+  static List<String> splitTextIntoParts(String text, int targetChunks) =>
+      _splitTextIntoChunks(text, targetChunks);
 
   static List<String> _splitTextIntoChunks(String text, int targetChunks) {
     final trimmed = text.trim();

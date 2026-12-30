@@ -668,7 +668,12 @@ class _EditorScreenState extends State<EditorScreen>
                 ),
               ),
               const SizedBox(height: 14),
-              for (final fmt in ExportFormat.values) ...[
+              for (final fmt in const [
+                ExportFormat.original,
+                ExportFormat.hd1080,
+                ExportFormat.hd720,
+                ExportFormat.srtOnly,
+              ]) ...[
                 _ExportOptionTile(
                   format: fmt,
                   onTap: () async {
@@ -677,6 +682,16 @@ class _EditorScreenState extends State<EditorScreen>
                       final savedPath =
                           await context.read<AppState>().exportActiveProject(fmt);
                       if (!mounted) return;
+                      if (savedPath == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('បានបោះបង់ការ Export វីដេអូ'),
+                            backgroundColor: AppColors.cardSurface,
+                            duration: Duration(seconds: 3),
+                          ),
+                        );
+                        return;
+                      }
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text('បានរក្សាទុកជោគជ័យ៖ $savedPath'),

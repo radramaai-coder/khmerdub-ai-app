@@ -11,6 +11,7 @@ import 'package:ffmpeg_kit_flutter_new_min_gpl/return_code.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
 import 'edge_tts_service.dart';
@@ -241,7 +242,12 @@ class FfmpegService {
   /// Extracts 16kHz mono 16-bit PCM WAV with pre-normalized voice-clarity
   /// filtering (`highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11`) and content-hash
   /// disk caching so soft/short dialogue is captured accurately.
-  Future<String> extractAudioWav16k(String videoPath, String projectId) async {
+  Future<String> extractAudioWav16k(
+    String videoPath,
+    String projectId, {
+    bool Function()? isCancelled,
+  }) async {
+    _throwIfCancelled(isCancelled);
     final srcFile = File(videoPath);
     if (!await srcFile.exists()) {
       throw Exception('រកមិនឃើញឯកសារវីដេអូដើម៖ $videoPath');
@@ -276,8 +282,12 @@ class FfmpegService {
         '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn '
         '-af "$asrVoiceClarityFilter,aresample=16000:async=1:first_pts=0" '
         '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
-    var session = await _executeAsyncWithLogs(enhancedCmd);
+    var session = await _executeAsyncWithLogs(
+      enhancedCmd,
+      isCancelled: isCancelled,
+    );
     var rc = await session.getReturnCode();
+    _throwIfCancelled(isCancelled, rc);
 
     // Seamless fallback to plain extraction if any exotic input stream rejects the filter.
     if (!ReturnCode.isSuccess(rc) ||
@@ -287,8 +297,12 @@ class FfmpegService {
           '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn '
           '-af "aresample=16000:async=1:first_pts=0" '
           '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
-      session = await _executeAsyncWithLogs(plainCmd);
+      session = await _executeAsyncWithLogs(
+        plainCmd,
+        isCancelled: isCancelled,
+      );
       rc = await session.getReturnCode();
+      _throwIfCancelled(isCancelled, rc);
     }
 
     if (!ReturnCode.isSuccess(rc) ||
@@ -524,8 +538,10 @@ class FfmpegService {
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
+    _throwIfCancelled(isCancelled);
     if (!await File(project.videoPath).exists()) {
       throw Exception('រកមិនឃើញឯកសារវីដេអូដើម៖ ${project.videoPath}');
     }
@@ -539,6 +555,7 @@ class FfmpegService {
 
     onProgress?.call(0.15, 'កំពុងត្រៀមបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូ Preview...');
     final probe = await probeVideo(project.videoPath);
+    _throwIfCancelled(isCancelled);
 
     final tempDir = await getTemporaryDirectory();
     final previewDir = Directory(p.join(tempDir.path, 'khmerdub_preview'));
@@ -569,8 +586,10 @@ class FfmpegService {
           voicedSegments.map((s) => s.endMs).reduce(math.max) + 1000,
         ),
         alignSpeechSpeedPreservePitch: alignSpeechSpeedPreservePitch,
+        isCancelled: isCancelled,
         tempFilesOut: tempCleanupPaths,
       );
+      _throwIfCancelled(isCancelled);
 
       if (!isValidAudioFile(mixedVoiceTrack)) {
         throw Exception('បង្កើតសំឡេង Preview មិនបានសម្រេច');
@@ -606,6 +625,7 @@ class FfmpegService {
       final session = await _executeAsyncWithLogs(
         cmd,
         expectedDurationMs: probe.durationMs,
+        isCancelled: isCancelled,
         onFraction: (frac) {
           onProgress?.call(
             0.68 + frac.clamp(0.0, 1.0) * 0.30,
@@ -614,6 +634,12 @@ class FfmpegService {
         },
       );
       final rc = await session.getReturnCode();
+      if (isCancelled?.call() == true || ReturnCode.isCancel(rc)) {
+        try {
+          if (await File(outPath).exists()) await File(outPath).delete();
+        } catch (_) {}
+        throw const OperationCancelledException();
+      }
       if (!ReturnCode.isSuccess(rc) || !await File(outPath).exists()) {
         throw Exception(
           'បញ្ចូលសំឡេង Preview បរាជ័យ (FFmpeg Exit ${rc?.getValue()}):\n'
@@ -635,6 +661,7 @@ class FfmpegService {
 
   /// Exports the final dubbed video as fast direct **H.264**:
   /// - Instant 0.1s file copy if a matching zero-copy H.264 Preview MP4 was already baked!
+  /// - Reuses baked Preview MP4's already-mixed AAC audio even when transcoding H.265 -> H.264!
   /// - Zero-copy `-c:v copy` (no video re-encode!) whenever source is already H.264.
   /// - Direct GPU `h264_mediacodec` -> ARM64 Turbo `libx264` when converting H.265 -> H.264.
   Future<String> exportDubbedVideo({
@@ -643,8 +670,10 @@ class FfmpegService {
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
+    _throwIfCancelled(isCancelled);
     if (format == ExportFormat.srtOnly) {
       return exportSrtFile(project);
     }
@@ -655,6 +684,7 @@ class FfmpegService {
 
     onProgress?.call(0.06, 'កំពុងត្រួតពិនិត្យ Codec វីដេអូ (FFprobe)...');
     final probe = await probeVideo(project.videoPath);
+    _throwIfCancelled(isCancelled);
     final isHevc = probe.isHevc || project.isHevc;
     final isH264 = probe.isH264 && !isHevc;
 
@@ -664,7 +694,7 @@ class FfmpegService {
         ? '1080p_h264'
         : format == ExportFormat.hd720
             ? '720p_h264'
-            : (isHevc ? 'orig_h264' : 'orig_h264');
+            : 'orig_h264';
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outPath =
         p.join(outDir.path, '${safeName}_khmer_${suffix}_$timestamp.mp4');
@@ -682,16 +712,18 @@ class FfmpegService {
     );
     final bool isZeroCopy = swCodecArgs.trim() == '-c:v copy';
 
-    // ULTRA-FAST PATH 0 (<0.2s!): If the baked H.264 Preview MP4 already matches
-    // the exact audio mix settings and needs zero video re-encoding, copy it straight!
     final previewPath = project.previewVideoPath;
-    if (isZeroCopy &&
-        voicedSegments.isNotEmpty &&
+    final bool hasMatchingBakedPreview = voicedSegments.isNotEmpty &&
         previewPath != null &&
         previewPath.isNotEmpty &&
         project.previewRemovedOriginalVoice == removeOriginalVoice &&
         await File(previewPath).exists() &&
-        await File(previewPath).length() > 1024) {
+        await File(previewPath).length() > 1024;
+
+    // ULTRA-FAST PATH 0 (<0.2s!): If the baked H.264 Preview MP4 already matches
+    // the exact audio mix settings and needs zero video re-encoding, copy it straight!
+    if (isZeroCopy && hasMatchingBakedPreview) {
+      _throwIfCancelled(isCancelled);
       onProgress?.call(0.75, 'ប្រើវីដេអូ H.264 Preview ផ្ទាល់ភ្លាមៗ (មិនបាច់បម្លែង)...');
       await File(previewPath).copy(outPath);
       onProgress?.call(1.0, 'នាំចេញវីដេអូ H.264 រួចរាល់ 100%');
@@ -699,6 +731,7 @@ class FfmpegService {
     }
 
     final bool canTryHw = !isZeroCopy && await _hasHardwareH264Encoder();
+    _throwIfCancelled(isCancelled);
     final String? hwCodecArgs = canTryHw
         ? buildVideoCodecArgs(
             format: format,
@@ -710,11 +743,13 @@ class FfmpegService {
           )
         : null;
 
-    // Step 1: Build dubbed audio track ONLY if valid TTS segments exist.
+    // Step 1: Build dubbed audio track ONLY if we don't already have matching baked Preview MP4!
+    // When hasMatchingBakedPreview is true (e.g. H.265 -> H.264 or 720p resize), reuse its
+    // already-mixed AAC audio stream directly (`-c:a copy`) so we skip the 18% audio rebuild completely!
     String? mixedVoiceTrack;
     final List<String> tempCleanupPaths = [];
     try {
-      if (voicedSegments.isNotEmpty) {
+      if (voicedSegments.isNotEmpty && !hasMatchingBakedPreview) {
         onProgress?.call(0.18, 'កំពុងតម្រឹមសំឡេងខ្មែរជាប់មាត់ (Zero-Lag Lip-Sync)...');
         mixedVoiceTrack = await _buildAlignedVoiceTrack(
           projectId: project.id,
@@ -724,17 +759,26 @@ class FfmpegService {
             voicedSegments.map((s) => s.endMs).reduce(math.max) + 1000,
           ),
           alignSpeechSpeedPreservePitch: alignSpeechSpeedPreservePitch,
+          isCancelled: isCancelled,
           tempFilesOut: tempCleanupPaths,
         );
+        _throwIfCancelled(isCancelled);
       }
 
       // Explicitly verify dubbed audio file exists BEFORE adding `-i "$dubbedAudio"`.
       final hasDubbedAudio = isValidAudioFile(mixedVoiceTrack);
 
       String buildExportCmd(String codecArgs) {
-        final preInput = '-y -nostdin -threads 0';
+        const preInput = '-y -nostdin -threads 0';
         const audioOut =
             '-c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
+
+        // FAST AUDIO REUSE PATH: Baked Preview MP4 already has the exact synced Khmer + gated audio!
+        if (hasMatchingBakedPreview) {
+          return '$preInput -i ${_quote(previewPath)} -map 0:v:0 -map 0:a:0 '
+              '$codecArgs -c:a copy -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
+        }
+
         if (!hasDubbedAudio) {
           if (!probe.hasAudio) {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -an '
@@ -773,10 +817,12 @@ class FfmpegService {
       }
 
       Future<FFmpegSession> runPass(String codecArgs, String label) async {
+        _throwIfCancelled(isCancelled);
         onProgress?.call(0.40, '$label...');
         return _executeAsyncWithLogs(
           buildExportCmd(codecArgs),
           expectedDurationMs: probe.durationMs,
+          isCancelled: isCancelled,
           onFraction: (frac) {
             final mapped = 0.40 + (frac.clamp(0.0, 1.0) * 0.58);
             onProgress?.call(mapped, '$label (${(frac * 100).round()}%)...');
@@ -794,6 +840,12 @@ class FfmpegService {
             : 'កំពុងនាំចេញ H.264 (GPU Turbo)';
         session = await runPass(hwCodecArgs, hwLabel);
         rc = await session.getReturnCode();
+        if (isCancelled?.call() == true || ReturnCode.isCancel(rc)) {
+          try {
+            if (await File(outPath).exists()) await File(outPath).delete();
+          } catch (_) {}
+          throw const OperationCancelledException();
+        }
         if (!ReturnCode.isSuccess(rc) || !await File(outPath).exists()) {
           // Seamless fallback to ARM64 Turbo CPU libx264 if device MediaCodec rejects clip.
           try {
@@ -805,6 +857,7 @@ class FfmpegService {
 
       // Fast Path 2: Zero-Copy H.264 (`-c:v copy`, ~30x instant!) or ARM64 Turbo `libx264`
       if (session == null) {
+        _throwIfCancelled(isCancelled);
         final swLabel = isZeroCopy
             ? 'កំពុងនាំចេញ H.264 ភ្លាមៗ (Zero-Copy)'
             : (isHevc
@@ -812,6 +865,12 @@ class FfmpegService {
                 : 'កំពុងនាំចេញវីដេអូ (${format.shortLabel} Turbo)');
         session = await runPass(swCodecArgs, swLabel);
         rc = await session.getReturnCode();
+        if (isCancelled?.call() == true || ReturnCode.isCancel(rc)) {
+          try {
+            if (await File(outPath).exists()) await File(outPath).delete();
+          } catch (_) {}
+          throw const OperationCancelledException();
+        }
       }
 
       if (!ReturnCode.isSuccess(rc) || !await File(outPath).exists()) {
@@ -843,8 +902,10 @@ class FfmpegService {
     required List<SrtSegment> segments,
     required int totalDurationMs,
     required bool alignSpeechSpeedPreservePitch,
+    bool Function()? isCancelled,
     List<String>? tempFilesOut,
   }) async {
+    _throwIfCancelled(isCancelled);
     final tempDir = await getTemporaryDirectory();
     final sorted = List<SrtSegment>.from(segments)
       ..sort((a, b) => a.startMs.compareTo(b.startMs));
@@ -854,11 +915,13 @@ class FfmpegService {
     if (alignSpeechSpeedPreservePitch) {
       await Future.wait(
         List.generate(sorted.length, (i) async {
+          if (isCancelled?.call() == true) return;
           durationsMs[i] = sorted[i].ttsDurationMs ??
               EdgeTtsService.measureMp3FileDurationMs(sorted[i].ttsAudioPath) ??
               await probeAudioDurationMs(sorted[i].ttsAudioPath!);
         }),
       );
+      _throwIfCancelled(isCancelled);
     }
 
     const int batchSize = 60;
@@ -873,6 +936,10 @@ class FfmpegService {
     Future<void> buildChunkWorker() async {
       while (true) {
         if (firstErr != null) return;
+        if (isCancelled?.call() == true) {
+          firstErr ??= const OperationCancelledException();
+          return;
+        }
         final cIdx = nextChunk++;
         if (cIdx >= numChunks) return;
 
@@ -948,22 +1015,35 @@ class FfmpegService {
         final cmd =
             '-y -nostdin -threads 0 $inputs -filter_complex "${filters.toString()}" -map "[out]" '
             '-c:a pcm_s16le -ar 24000 -ac 1 ${_quote(chunkPath)}';
-        final session = await _executeAsyncWithLogs(cmd);
-        final rc = await session.getReturnCode();
-        if (!ReturnCode.isSuccess(rc) || !isValidAudioFile(chunkPath)) {
-          firstErr ??= Exception(
-            'បង្កើតសំឡេង Dub Track បរាជ័យ (Exit ${rc?.getValue()}):\n'
-            '${await _formatFailureLog(session)}',
+        try {
+          final session = await _executeAsyncWithLogs(
+            cmd,
+            isCancelled: isCancelled,
           );
+          final rc = await session.getReturnCode();
+          if (isCancelled?.call() == true || ReturnCode.isCancel(rc)) {
+            firstErr ??= const OperationCancelledException();
+            return;
+          }
+          if (!ReturnCode.isSuccess(rc) || !isValidAudioFile(chunkPath)) {
+            firstErr ??= Exception(
+              'បង្កើតសំឡេង Dub Track បរាជ័យ (Exit ${rc?.getValue()}):\n'
+              '${await _formatFailureLog(session)}',
+            );
+            return;
+          }
+          chunkTracks[cIdx] = chunkPath;
+        } on OperationCancelledException catch (e) {
+          firstErr ??= e;
           return;
         }
-        chunkTracks[cIdx] = chunkPath;
       }
     }
 
     final workers = math.max(1, math.min(2, numChunks));
     await Future.wait(List.generate(workers, (_) => buildChunkWorker()));
     if (firstErr != null) throw firstErr!;
+    _throwIfCancelled(isCancelled);
 
     final builtChunks = chunkTracks.whereType<String>().toList();
     if (builtChunks.length == 1) {
@@ -981,8 +1061,12 @@ class FfmpegService {
     final cmd =
         '-y -nostdin -threads 0 $inputs -filter_complex "$mixLabels amix=inputs=${builtChunks.length}:duration=longest:normalize=0[out]" '
         '-map "[out]" -c:a pcm_s16le -ar 24000 -ac 1 ${_quote(finalTrack)}';
-    final session = await _executeAsyncWithLogs(cmd);
+    final session = await _executeAsyncWithLogs(
+      cmd,
+      isCancelled: isCancelled,
+    );
     final rc = await session.getReturnCode();
+    _throwIfCancelled(isCancelled, rc);
     if (!ReturnCode.isSuccess(rc) || !isValidAudioFile(finalTrack)) {
       throw Exception(
         'បញ្ចូល Dub Track បរាជ័យ (Exit ${rc?.getValue()}):\n'
@@ -1189,13 +1273,22 @@ class FfmpegService {
     return outPath;
   }
 
+  void _throwIfCancelled(bool Function()? isCancelled, [ReturnCode? rc]) {
+    if (isCancelled?.call() == true || (rc != null && ReturnCode.isCancel(rc))) {
+      throw const OperationCancelledException();
+    }
+  }
+
   Future<FFmpegSession> _executeAsyncWithLogs(
     String command, {
     int expectedDurationMs = 0,
+    bool Function()? isCancelled,
     void Function(double fraction)? onFraction,
-  }) {
+  }) async {
+    _throwIfCancelled(isCancelled);
     final completer = Completer<FFmpegSession>();
-    FFmpegKit.executeAsync(
+    int? activeSessionId;
+    final launchedSession = await FFmpegKit.executeAsync(
       command,
       (session) {
         if (!completer.isCompleted) {
@@ -1204,6 +1297,14 @@ class FfmpegService {
       },
       null,
       (statistics) {
+        if (isCancelled?.call() == true) {
+          if (activeSessionId != null) {
+            unawaited(FFmpegKit.cancel(activeSessionId));
+          } else {
+            unawaited(FFmpegKit.cancel());
+          }
+          return;
+        }
         if (expectedDurationMs > 0 && onFraction != null) {
           final timeMs = statistics.getTime();
           if (timeMs > 0) {
@@ -1212,6 +1313,10 @@ class FfmpegService {
         }
       },
     );
+    activeSessionId = launchedSession.getSessionId();
+    if (isCancelled?.call() == true) {
+      unawaited(FFmpegKit.cancel(activeSessionId));
+    }
     return completer.future;
   }
 

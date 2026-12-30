@@ -124,6 +124,16 @@ class ProjectCheckpoint {
   }
 }
 
+/// Thrown when the user explicitly taps «បោះបង់ទាំងអស់» (Cancel All).
+/// Never retried by [RetryHelper] and never shown as a red error dialog.
+class OperationCancelledException implements Exception {
+  final String message;
+  const OperationCancelledException([this.message = 'បានបោះបង់ដំណើរការ']);
+
+  @override
+  String toString() => message;
+}
+
 /// Runs any async pipeline step with automatic retry (default: 2 retries = 3 attempts)
 /// and a short delay (1.5s, 2.0s) before failing.
 class RetryHelper {
@@ -139,18 +149,24 @@ class RetryHelper {
 
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
       if (isCancelled?.call() == true) {
-        throw Exception('ប្រតិបត្តិការត្រូវបានបោះបង់');
+        throw const OperationCancelledException();
       }
       try {
         return await action(attempt);
       } catch (e, st) {
+        if (e is OperationCancelledException || isCancelled?.call() == true) {
+          throw const OperationCancelledException();
+        }
         lastError = e;
         lastStack = st;
-        if (attempt < maxRetries && isCancelled?.call() != true) {
+        if (attempt < maxRetries) {
           final retryNumber = attempt + 1;
           onRetry?.call(retryNumber, maxRetries, e);
           final delayMs = initialDelay.inMilliseconds + (attempt * 500);
           await Future<void>.delayed(Duration(milliseconds: delayMs));
+          if (isCancelled?.call() == true) {
+            throw const OperationCancelledException();
+          }
         }
       }
     }

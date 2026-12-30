@@ -662,7 +662,11 @@ class AppState extends ChangeNotifier {
       onStatus(0.08, 'ជំហាន ១/៣៖ កំពុងស្រង់សំឡេង 16kHz WAV...');
       try {
         wav16kPath = await RetryHelper.runWithAutoRetry(
-          (_) => ffmpegService.extractAudioWav16k(project.videoPath, project.id),
+          (_) => ffmpegService.extractAudioWav16k(
+            project.videoPath,
+            project.id,
+            isCancelled: isCancelled,
+          ),
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>
               onStatus(0.08, 'កំពុង Refresh ស្វ័យប្រវត្តិ WAV ($n/$max)...'),
@@ -773,12 +777,14 @@ class AppState extends ChangeNotifier {
     if (project.checkpoint.genderCompleted && project.segments.isNotEmpty) {
       onStatus(0.55, 'រំលង Gender AI (មាន Checkpoint រួចហើយ)');
     } else {
-      onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI កំពុងវិភាគភេទ [ប្រុស]/[ស្រី]...');
+      onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI កំពុងវិភាគភេទ [ប្រុស]/[ស្រី] (YIN + Formant)...');
       try {
         final gendered = await RetryHelper.runWithAutoRetry(
           (_) => genderAiService.detectGendersForSegments(
             wav16kPath: wav16kPath,
             segments: project.segments,
+            hasNeuralPrior:
+                _settings.transcribeEngine == TranscribeEngine.geminiAi,
           ),
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>
@@ -937,6 +943,7 @@ class AppState extends ChangeNotifier {
             keepBackgroundMusic: !updatedProj.removeOriginalVoice,
             alignSpeechSpeedPreservePitch:
                 _settings.alignSpeechSpeedPreservePitch,
+            isCancelled: () => _editorCancelRequested,
             onProgress: (p, status) {
               _editorProgress = 0.82 + (p.clamp(0.0, 1.0) * 0.17);
               _editorStatusText = status;
@@ -950,6 +957,9 @@ class AppState extends ChangeNotifier {
           );
           _replaceProject(updatedProj);
           _editorStatusText = 'បានបញ្ចូលសំឡេងទៅវីដេអូ Preview រួចរាល់ 100% — ចុច Play ស្តាប់មុន Export!';
+        } on OperationCancelledException {
+          _editorStatusText = 'បានបោះបង់ការបង្កើត Preview (សំឡេង TTS រក្សាទុករួចហើយ)';
+          return;
         } catch (_) {
           // Keep all generated TTS clips safe even if preview mux fails on exotic container.
           _editorStatusText = 'បង្កើតសំឡេង Edge TTS រួចរាល់ 100%';
@@ -961,7 +971,7 @@ class AppState extends ChangeNotifier {
       _editorProgress = 1.0;
       unawaited(refreshTtsCacheSize());
     } catch (e) {
-      if (_editorCancelRequested) {
+      if (_editorCancelRequested || e is OperationCancelledException) {
         _editorErrorMessage = null;
         _editorStatusText = 'បានបោះបង់ការបង្កើតសំឡេង (រក្សា Checkpoint រួចហើយ)';
         return;
@@ -1248,13 +1258,14 @@ class AppState extends ChangeNotifier {
 
   /// Exports active project, saves immediately to public phone Gallery
   /// (`Movies/KhmerDubAI/`), and runs inside Foreground Service with 2x auto-retry.
-  Future<String> exportActiveProject(ExportFormat format) async {
+  Future<String?> exportActiveProject(ExportFormat format) async {
     final proj = activeProject;
     if (proj == null) {
       throw Exception('មិនមានវីដេអូសម្រាប់ Export ទេ');
     }
 
     _isExportingVideo = true;
+    _editorCancelRequested = false;
     _editorErrorMessage = null;
     _editorProgress = 0.05;
     _editorStatusText = 'កំពុង Export (${format.shortLabel})...';
@@ -1281,6 +1292,7 @@ class AppState extends ChangeNotifier {
           notifyListeners();
           workingProj = await _executeTtsWithCheckpoints(
             workingProj,
+            isCancelled: () => _editorCancelRequested,
             onStatusMessage: (msg) {
               _editorStatusText = msg;
               notifyListeners();
@@ -1295,6 +1307,10 @@ class AppState extends ChangeNotifier {
         }
       }
 
+      if (_editorCancelRequested) {
+        throw const OperationCancelledException();
+      }
+
       final outPath = await RetryHelper.runWithAutoRetry(
         (_) => ffmpegService.exportDubbedVideo(
           project: workingProj,
@@ -1303,7 +1319,9 @@ class AppState extends ChangeNotifier {
           keepBackgroundMusic: !workingProj.removeOriginalVoice,
           alignSpeechSpeedPreservePitch:
               _settings.alignSpeechSpeedPreservePitch,
+          isCancelled: () => _editorCancelRequested,
           onProgress: (p, status) {
+            if (_editorCancelRequested) return;
             _editorProgress = p;
             _editorStatusText = status;
             notifyListeners();
@@ -1315,11 +1333,16 @@ class AppState extends ChangeNotifier {
             );
           },
         ),
+        isCancelled: () => _editorCancelRequested,
         onRetry: (n, max, _) {
           _editorStatusText = 'Export សាកល្បងឡើងវិញ ($n/$max)...';
           notifyListeners();
         },
       );
+
+      if (_editorCancelRequested) {
+        throw const OperationCancelledException();
+      }
 
       if (format == ExportFormat.srtOnly) {
         _replaceProject(
@@ -1356,6 +1379,12 @@ class AppState extends ChangeNotifier {
       _editorStatusText = 'បានរក្សាទុកក្នុង Gallery៖ $galleryPath';
       return galleryPath;
     } catch (e) {
+      if (_editorCancelRequested || e is OperationCancelledException) {
+        _editorErrorMessage = null;
+        _editorProgress = 0.0;
+        _editorStatusText = 'បានបោះបង់ការ Export វីដេអូ';
+        return null;
+      }
       final cleanMsg = e.toString().replaceFirst('Exception: ', '');
       _editorErrorMessage = cleanMsg;
       _editorStatusText = 'Export វីដេអូបរាជ័យ';
@@ -1370,6 +1399,7 @@ class AppState extends ChangeNotifier {
       rethrow;
     } finally {
       _isExportingVideo = false;
+      _editorCancelRequested = false;
       await backgroundTaskService.endJob();
       notifyListeners();
     }
@@ -1692,7 +1722,9 @@ class AppState extends ChangeNotifier {
                   keepBackgroundMusic: _settings.backgroundMusicBatch,
                   alignSpeechSpeedPreservePitch:
                       _settings.alignSpeechSpeedPreservePitch,
+                  isCancelled: () => _batchCancelRequested,
                   onProgress: (p, status) {
+                    if (_batchCancelRequested) return;
                     updateItem(
                       BatchStage.exporting,
                       0.82 + p * 0.14,
@@ -1734,7 +1766,7 @@ class AppState extends ChangeNotifier {
           _replaceProject(project);
           updateItem(BatchStage.completed, 1.0, 'រួចរាល់ 100%');
         } catch (e) {
-          if (_batchCancelRequested) {
+          if (_batchCancelRequested || e is OperationCancelledException) {
             if (qIndex < _batchQueue.length) {
               _batchQueue[qIndex] = _batchQueue[qIndex].copyWith(
                 stage: BatchStage.cancelled,

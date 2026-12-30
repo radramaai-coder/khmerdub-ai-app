@@ -283,7 +283,7 @@ void main() {
       final cfg = SherpaOnnxService.buildTunedSileroVadConfig('/tmp/silero_vad.onnx');
       expect(cfg.sileroVad.threshold, inInclusiveRange(0.28, 0.35));
       expect(cfg.sileroVad.minSpeechDuration, inInclusiveRange(0.15, 0.20));
-      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.40, 0.55));
+      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.55, 0.75));
       expect(cfg.sileroVad.maxSpeechDuration, inInclusiveRange(6.5, 7.5));
 
       final padded = SherpaOnnxService.applySpeechPadding(
@@ -1017,6 +1017,147 @@ void main() {
       expect(femaleF0, isNotNull);
       expect(maleF0!, lessThan(165));
       expect(femaleF0!, greaterThan(175));
+    });
+
+    test('YIN + Formant Gender AI resists 2nd-harmonic octave doubling on male voices and fuses Gemini prior safely', () {
+      const sr = 16000;
+      // Male fundamental 115 Hz with strong 2nd harmonic (230 Hz) + chest resonance:
+      // Old autocorrelation often jumped to 230 Hz ("female"), YIN locks accurately to ~115 Hz ("male")!
+      final harmonicMale = List<double>.generate(
+        sr,
+        (i) =>
+            0.35 * math.sin(2 * math.pi * 115 * i / sr) +
+            0.22 * math.sin(2 * math.pi * 230 * i / sr) +
+            0.08 * math.sin(2 * math.pi * 345 * i / sr),
+      );
+      final maleRes = GenderAiService.analyzeVoiceFeatures(harmonicMale, sampleRate: sr);
+      expect(maleRes, isNotNull);
+      expect(maleRes!.gender, equals(SpeakerGender.male));
+      expect(maleRes.medianF0Hz, inInclusiveRange(108, 122));
+      expect(maleRes.confidence, greaterThan(0.70));
+
+      // Bright female voice (230 Hz fundamental + upper vocal-tract formant at 2150 Hz)
+      final brightFemale = List<double>.generate(
+        sr,
+        (i) =>
+            0.35 * math.sin(2 * math.pi * 230 * i / sr) +
+            0.18 * math.sin(2 * math.pi * 460 * i / sr) +
+            0.12 * math.sin(2 * math.pi * 2150 * i / sr),
+      );
+      final femaleRes = GenderAiService.analyzeVoiceFeatures(brightFemale, sampleRate: sr);
+      expect(femaleRes, isNotNull);
+      expect(femaleRes!.gender, equals(SpeakerGender.female));
+      expect(femaleRes.medianF0Hz, inInclusiveRange(220, 240));
+      expect(femaleRes.confidence, greaterThan(0.75));
+
+      // Multimodal fusion: in ambiguous overlap zone (166 Hz, low confidence), preserve Gemini audio prior!
+      const ambiguousOverlap = GenderAcousticResult(
+        gender: SpeakerGender.male,
+        confidence: 0.25,
+        medianF0Hz: 166.0,
+        spectralCentroidHz: 1100.0,
+        voicedFrames: 6,
+      );
+      expect(
+        GenderAiService.fuseGenderPrediction(
+          priorGender: SpeakerGender.female,
+          acoustic: ambiguousOverlap,
+          hasNeuralPrior: true,
+        ),
+        equals(SpeakerGender.female),
+      );
+
+      // Unmistakable deep male (<138 Hz, high confidence) overrides accidental Gemini female slip!
+      expect(
+        GenderAiService.fuseGenderPrediction(
+          priorGender: SpeakerGender.female,
+          acoustic: maleRes,
+          hasNeuralPrior: true,
+        ),
+        equals(SpeakerGender.male),
+      );
+    });
+
+    test('v2.1.0 Cancel All aborts RetryHelper immediately without retrying or sleeping', () async {
+      bool cancelled = false;
+      int attempts = 0;
+      await expectLater(
+        RetryHelper.runWithAutoRetry<void>(
+          (_) async {
+            attempts++;
+            cancelled = true;
+            throw const OperationCancelledException();
+          },
+          maxRetries: 2,
+          isCancelled: () => cancelled,
+        ),
+        throwsA(isA<OperationCancelledException>()),
+      );
+      expect(attempts, equals(1)); // Must NOT retry on cancel!
+    });
+
+    test('v2.1.0 keeps continuous 1-2 sentences intact & strictly splits 1.5s closed-mouth pause into 2 lines', () {
+      const sr = 16000;
+      const totalSec = 7;
+      final pcm = ByteData(totalSec * sr * 2);
+      // Speech 1: 0.5s..2.2s, THEN 1.5s closed-mouth pause (2.2s..3.7s), THEN Speech 2: 3.7s..5.8s!
+      for (int i = (0.5 * sr).round(); i < (2.2 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.45 * math.sin(2 * math.pi * 200 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      for (int i = (3.7 * sr).round(); i < (5.8 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.45 * math.sin(2 * math.pi * 200 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      final wav = GeminiService.buildWavBytes(pcm.buffer.asUint8List());
+      final env = GeminiService.computeSpeechEnvelope10ms(wav);
+
+      // Suppose Gemini accidentally glued both sides of the 1.5s silence into one 0.5s..5.8s block:
+      const mergedAcrossPause = SrtSegment(
+        id: 'seg_1',
+        index: 1,
+        startMs: 500,
+        endMs: 5800,
+        originalText: '行那就一百五一部。你现在马上拿过来吧。',
+        khmerText: '',
+        gender: SpeakerGender.male,
+      );
+
+      final split = GeminiService.splitSegmentsOnSilencePauses(
+        envelope: env,
+        segments: const [mergedAcrossPause],
+        chunkOffsetMs: 0,
+        chunkDurationMs: totalSec * 1000,
+      );
+      expect(split.length, equals(2));
+      expect(split[0].startMs, inInclusiveRange(490, 560));
+      expect(split[0].endMs, inInclusiveRange(2180, 2280));
+      expect(split[1].startMs, inInclusiveRange(3690, 3760));
+      expect(split[1].endMs, inInclusiveRange(5750, 5850));
+
+      // Meanwhile a continuous speech block (0.5s..2.2s with NO pause) stays 1 single phrase!
+      const continuousSeg = SrtSegment(
+        id: 'seg_c',
+        index: 1,
+        startMs: 500,
+        endMs: 2200,
+        originalText: '行那就一百五一部，你现在拿过来吧。',
+        khmerText: '',
+        gender: SpeakerGender.male,
+      );
+      final kept = GeminiService.splitSegmentsOnSilencePauses(
+        envelope: env,
+        segments: const [continuousSeg],
+        chunkOffsetMs: 0,
+        chunkDurationMs: totalSec * 1000,
+      );
+      expect(kept.length, equals(1));
     });
   });
 

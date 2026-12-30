@@ -443,7 +443,7 @@ class GeminiService {
     SpeechEnvelope envelope, {
     required int chunkDurationMs,
     int minSpeechMs = 200,
-    int mergeGapMs = 380,
+    int mergeGapMs = 650,
     int maxAnchors = 32,
   }) {
     if (!envelope.hasSpeech || envelope.frameRms.isEmpty) return const [];
@@ -497,6 +497,116 @@ class GeminiService {
       return anchors.sublist(0, maxAnchors);
     }
     return anchors;
+  }
+
+  /// Splits any segment that accidentally spans across a genuine **1–3+ second
+  /// closed-mouth silence pause** (`>= minPauseMs`, default `850ms`) into
+  /// separate lip-locked SRT lines:
+  /// - Continuous speech (`< 850ms` breaths) stays intact as 1–2 natural phrases.
+  /// - Any real `0.85s–3.0s+` pause where the character stops talking breaks
+  ///   strictly into a NEW subtitle starting right when their mouth opens again!
+  static List<SrtSegment> splitSegmentsOnSilencePauses({
+    required SpeechEnvelope envelope,
+    required List<SrtSegment> segments,
+    required int chunkOffsetMs,
+    required int chunkDurationMs,
+    int minPauseMs = SrtSegmenter.pauseSplitThresholdMs,
+    int minSpeechSideMs = 260,
+  }) {
+    if (!envelope.hasSpeech || envelope.frameRms.isEmpty || segments.isEmpty) {
+      return segments;
+    }
+
+    final rms = envelope.frameRms;
+    final fm = envelope.frameMs;
+    final n = rms.length;
+    final thresh = envelope.voiceThreshold;
+    final stayThresh = thresh * 0.62;
+    final minPauseFrames = math.max(1, (minPauseMs / fm).round());
+    final minSideFrames = math.max(1, (minSpeechSideMs / fm).round());
+
+    final List<SrtSegment> result = [];
+
+    for (final seg in segments) {
+      final relStart = (seg.startMs - chunkOffsetMs).clamp(0, chunkDurationMs);
+      final relEnd = (seg.endMs - chunkOffsetMs).clamp(relStart, chunkDurationMs);
+      final spanMs = relEnd - relStart;
+      final text = seg.originalText.trim();
+
+      // Short continuous phrases or tiny text cannot legitimately hold a 1s+ internal pause.
+      if (spanMs < (minPauseMs + minSpeechSideMs * 2) || text.runes.length < 6) {
+        result.add(seg);
+        continue;
+      }
+
+      final fStart = (relStart ~/ fm).clamp(0, n - 1);
+      final fEnd = (relEnd ~/ fm).clamp(fStart, n - 1);
+
+      // Extract distinct speech islands separated by silence >= minPauseFrames (~0.85s+).
+      final islands = <(int startFrame, int endFrame)>[];
+      int? runStart;
+      int lastVoiced = -1;
+      int voicedCount = 0;
+
+      void flushIsland() {
+        if (runStart != null &&
+            lastVoiced >= runStart! &&
+            voicedCount >= minSideFrames) {
+          islands.add((runStart!, math.min(fEnd, lastVoiced + 4)));
+        }
+        runStart = null;
+        lastVoiced = -1;
+        voicedCount = 0;
+      }
+
+      for (int f = fStart; f <= fEnd; f++) {
+        final v = rms[f];
+        if (runStart == null) {
+          if (v >= thresh && (f + 1 > fEnd || rms[f + 1] >= stayThresh)) {
+            runStart = f;
+            lastVoiced = f;
+            voicedCount = 1;
+          }
+        } else {
+          if (v >= stayThresh) {
+            lastVoiced = f;
+            voicedCount++;
+          } else if (f - lastVoiced >= minPauseFrames) {
+            flushIsland();
+          }
+        }
+      }
+      flushIsland();
+
+      // Only 1 continuous speech block (no 1–3s closed-mouth pause) -> keep intact!
+      if (islands.length < 2) {
+        result.add(seg);
+        continue;
+      }
+
+      final parts = SrtSegmenter.splitTextIntoParts(text, islands.length);
+      if (parts.length != islands.length ||
+          parts.any((part) => part.trim().isEmpty)) {
+        result.add(seg);
+        continue;
+      }
+
+      for (int i = 0; i < islands.length; i++) {
+        final (isF0, isF1) = islands[i];
+        final gStart = chunkOffsetMs + (isF0 * fm);
+        final gEnd = math.max(gStart + 250, chunkOffsetMs + (isF1 * fm));
+        result.add(
+          seg.copyWith(
+            id: '${seg.id}_p$i',
+            startMs: gStart,
+            endMs: gEnd,
+            originalText: parts[i].trim(),
+          ),
+        );
+      }
+    }
+
+    return result;
   }
 
   /// Detects active speech islands (`>= minGapSpeechMs`) inside [envelope] that
@@ -898,9 +1008,11 @@ CRITICAL RULES:
 1. ZERO OMISSIONS: NEVER skip, summarize, or drop ANY spoken phrase — capture whispers, quick 1-word replies ("Yes", "No", "Wait", "Hey"), emotional exclamations, overlapping back-to-back replies, AND speech near the very end ($chunkEndClock).
 2. STRICT LIP-ONSET TIMING (NEVER EARLY!): Wait until the EXACT millisecond the speaker's mouth opens and the FIRST audible spoken syllable begins before setting "start". NEVER start early during pre-speech silence, inhalation, or scene lead-in! Align strictly to the measured acoustic voice windows above within 00:00.000–$chunkEndClock.
 3. SKIP PURE NON-SPEECH & SINGING: Omit instrumental music, singing/song lyrics, sound effects, and silence. If no speech exists, return [].
-4. COMPLETE NATURAL PHRASES (AT LEAST 40–50 CHARACTERS): Combine continuous speech by the same speaker into complete, grammatically natural sentences of AT LEAST 40–50+ characters (typically 2.5s–7.0s) instead of choppy short fragments, so transcription and dubbing stay maximally accurate and natural. Only emit a shorter line when a speaker genuinely pauses (>0.45s silence) or switches to another speaker.
+4. CONTINUOUS SPEECH vs STRICT 1s–3s PAUSE SPLIT (CRITICAL FOR LIP-SYNC):
+   - When a character speaks continuously without pausing (gaps < 0.8s), keep their continuous speech together as 1–2 complete natural phrases (~40–60+ characters when they speak that much).
+   - STRICT PAUSE SPLIT: Whenever a character STOPS speaking / pauses for ~0.85s, 1 second, 2 seconds, or 3+ seconds, you MUST end the current subtitle right when their mouth closes and create a BRAND NEW subtitle item starting only when they open their mouth again! NEVER bridge across a 1–3s closed-mouth silence inside one subtitle.
 5. NO HALLUCINATION: Never repeat the same word/phrase in a loop.
-6. Detect speaker gender ("male" or "female").
+6. 100% ACCURATE SPEAKER GENDER ("male" or "female"): Listen closely to the speaker's actual vocal pitch, chest resonance, vocal-tract timbre, and speaker identity across turns. Adult men, young men, and elderly men MUST be "male"; adult women, young women, girls, and elderly women MUST be "female". Whenever the speaker changes between male and female, ALWAYS start a new subtitle line with the exact gender!
 7. Return ONLY a strict JSON array using exact "MM:SS.mmm" timestamps within 00:00.000–$chunkEndClock:
 [{"start":"00:01.250","end":"00:05.800","text":"Complete natural spoken dialogue sentence here","gender":"male"}]
 ''';
@@ -1067,6 +1179,7 @@ CRITICAL RULES:
 You are a ZERO-OMISSION speech recovery transcriber.
 This short clip is EXACTLY $gapEndClock long (00:00.000 to $gapEndClock).
 Listen very carefully for ANY human spoken dialogue (including soft, whispered, fast, or 1–2 word utterances) that may have been missed.
+Identify speaker gender ("male" or "female") strictly from their vocal pitch, chest resonance, and vocal-tract timbre, and set "start" strictly when their first spoken syllable begins (never early).
 If the clip contains ONLY background music, singing, sound effects, or silence with zero spoken dialogue, return [].
 Otherwise return ONLY a strict JSON array with exact "MM:SS.mmm" timestamps within 00:00.000–$gapEndClock:
 [{"start":"00:00.300","end":"00:01.400","text":"Missed spoken line","gender":"female"}]
@@ -1110,7 +1223,13 @@ Otherwise return ONLY a strict JSON array with exact "MM:SS.mmm" timestamps with
           }
         }
 
-        chunkSegments[cIdx] = localSegments;
+        // Enforce strict 1–3s closed-mouth pause split using the measured 10ms speech envelope!
+        chunkSegments[cIdx] = splitSegmentsOnSilencePauses(
+          envelope: envelope,
+          segments: localSegments,
+          chunkOffsetMs: chunk.offsetMs,
+          chunkDurationMs: chunk.durationMs,
+        );
       }
     }
 

@@ -558,11 +558,63 @@ class FfmpegService {
   /// audio (`+1s` hold) directly into a temporary Preview MP4 using instant
   /// `-c:v copy` (zero video re-encoding -> finishes in ~1–2 seconds!) so the
   /// user can preview the exact dubbed video directly inside Editor BEFORE Export!
+  /// Builds a FFmpeg filter graph that ducks original audio to **20% (`0.20`)**
+  /// while Khmer characters speak and keeps [backgroundVolume] outside dialogue.
+  static String buildDucking20Filter(
+    List<SrtSegment> segments, {
+    int tailHoldMs = 150,
+    double duckLevel = 0.20,
+    double backgroundVolume = 0.35,
+  }) {
+    final bgStr = backgroundVolume.clamp(0.0, 1.0).toStringAsFixed(2);
+    final duckStr = duckLevel.clamp(0.0, 1.0).toStringAsFixed(2);
+    final validWindows = <(int, int)>[];
+    for (final seg in segments) {
+      if (seg.endMs > seg.startMs) {
+        validWindows.add((math.max(0, seg.startMs), seg.endMs + tailHoldMs));
+      }
+    }
+    if (validWindows.isEmpty) {
+      return '[0:a]volume=$bgStr[orig]';
+    }
+    validWindows.sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final win in validWindows) {
+      if (merged.isEmpty) {
+        merged.add(win);
+      } else {
+        final prev = merged.last;
+        if (win.$1 <= prev.$2 + 50) {
+          merged[merged.length - 1] = (prev.$1, math.max(prev.$2, win.$2));
+        } else {
+          merged.add(win);
+        }
+      }
+    }
+    final exprs = <String>[];
+    for (int i = 0; i < merged.length; i += 25) {
+      final batch = merged.sublist(i, math.min(i + 25, merged.length));
+      exprs.add(
+        batch
+            .map(
+              (w) =>
+                  'between(t,${(w.$1 / 1000.0).toStringAsFixed(3)},${(w.$2 / 1000.0).toStringAsFixed(3)})',
+            )
+            .join('+'),
+      );
+    }
+    final duckGates = exprs.map((e) => "volume=$duckStr:enable='$e'").join(',');
+    final bgGates = exprs.map((e) => "volume=$bgStr:enable='not($e)'").join(',');
+    return '[0:a]$duckGates,$bgGates[orig]';
+  }
+
   Future<String> buildDubbedPreviewVideo({
     required VideoProject project,
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    OriginalAudioMode? audioMode,
+    String? noVocalsWavPath,
     double backgroundAudioVolume = 0.32,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
@@ -578,6 +630,12 @@ class FfmpegService {
     if (voicedSegments.isEmpty) {
       throw Exception('មិនទាន់មានសំឡេងខ្មែរសម្រាប់បញ្ចូល Preview ទេ');
     }
+
+    final effectiveMode = audioMode ??
+        (removeOriginalVoice
+            ? project.originalAudioMode
+            : OriginalAudioMode.ducking20);
+    final hasNoVocals = isValidAudioFile(noVocalsWavPath);
 
     onProgress?.call(0.15, 'កំពុងត្រៀមបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូ Preview...');
     final probe = await probeVideo(project.videoPath);
@@ -625,13 +683,20 @@ class FfmpegService {
       const preInput = '-y -nostdin -threads 0';
       const audioOut =
           '-c:v copy -c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
+      final bgVolStr = backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
 
       final String cmd;
-      if (!probe.hasAudio) {
+      if (!probe.hasAudio || effectiveMode == OriginalAudioMode.muteAll) {
         cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
-            '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
+            '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18,alimiter=limit=0.95[dub]" '
             '-map 0:v:0 -map "[dub]" -shortest $audioOut ${_quote(outPath)}';
-      } else if (removeOriginalVoice) {
+      } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly && hasNoVocals) {
+        cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} -i ${_quote(noVocalsWavPath!)} '
+            '-filter_complex "[2:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$bgVolStr[bg];'
+            '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+            '[bg][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
+            '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
+      } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly) {
         final gatedFilter = buildDialogueGatedAudioFilter(
           project.segments,
           audioChannels: probe.audioChannels,
@@ -641,14 +706,19 @@ class FfmpegService {
             '-filter_complex "$gatedFilter;'
             '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
             '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
-            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
             '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
       } else {
-        final origVolume = backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
+        // Ducking 20%: original audio drops to 20% while Khmer speaks!
+        final duckFilter = buildDucking20Filter(
+          project.segments,
+          backgroundVolume: math.max(0.20, backgroundAudioVolume),
+        );
         cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
-            '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
+            '-filter_complex "$duckFilter;'
+            '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
             '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
-            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
             '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
       }
 
@@ -700,6 +770,8 @@ class FfmpegService {
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    OriginalAudioMode? audioMode,
+    String? noVocalsWavPath,
     double backgroundAudioVolume = 0.32,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
@@ -712,6 +784,12 @@ class FfmpegService {
     if (!await File(project.videoPath).exists()) {
       throw Exception('រកមិនឃើញឯកសារវីដេអូដើម៖ ${project.videoPath}');
     }
+
+    final effectiveMode = audioMode ??
+        (removeOriginalVoice
+            ? project.originalAudioMode
+            : OriginalAudioMode.ducking20);
+    final hasNoVocals = isValidAudioFile(noVocalsWavPath);
 
     onProgress?.call(0.06, 'កំពុងត្រួតពិនិត្យ Codec វីដេអូ (FFprobe)...');
     final probe = await probeVideo(project.videoPath);
@@ -744,10 +822,13 @@ class FfmpegService {
     final bool isZeroCopy = swCodecArgs.trim() == '-c:v copy';
 
     final previewPath = project.previewVideoPath;
+    final bool previewModeMatches = project.previewAudioMode == null
+        ? project.previewRemovedOriginalVoice == removeOriginalVoice
+        : project.previewAudioMode == effectiveMode;
     final bool hasMatchingBakedPreview = voicedSegments.isNotEmpty &&
         previewPath != null &&
         previewPath.isNotEmpty &&
-        project.previewRemovedOriginalVoice == removeOriginalVoice &&
+        previewModeMatches &&
         await File(previewPath).exists() &&
         await File(previewPath).length() > 1024;
 
@@ -775,8 +856,6 @@ class FfmpegService {
         : null;
 
     // Step 1: Build dubbed audio track ONLY if we don't already have matching baked Preview MP4!
-    // When hasMatchingBakedPreview is true (e.g. H.265 -> H.264 or 720p resize), reuse its
-    // already-mixed AAC audio stream directly (`-c:a copy`) so we skip the 18% audio rebuild completely!
     String? mixedVoiceTrack;
     final List<String> tempCleanupPaths = [];
     try {
@@ -796,15 +875,14 @@ class FfmpegService {
         _throwIfCancelled(isCancelled);
       }
 
-      // Explicitly verify dubbed audio file exists BEFORE adding `-i "$dubbedAudio"`.
       final hasDubbedAudio = isValidAudioFile(mixedVoiceTrack);
+      final bgVolStr = backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
 
       String buildExportCmd(String codecArgs) {
         const preInput = '-y -nostdin -threads 0';
         const audioOut =
             '-c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
 
-        // FAST AUDIO REUSE PATH: Baked Preview MP4 already has the exact synced Khmer + gated audio!
         if (hasMatchingBakedPreview) {
           return '$preInput -i ${_quote(previewPath)} -map 0:v:0 -map 0:a:0 '
               '$codecArgs -c:a copy -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
@@ -814,7 +892,11 @@ class FfmpegService {
           if (!probe.hasAudio) {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -an '
                 '$codecArgs -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
-          } else if (removeOriginalVoice && project.segments.isNotEmpty) {
+          } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly && hasNoVocals) {
+            return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(noVocalsWavPath!)} '
+                '-map 0:v:0 -map 1:a:0 $codecArgs $audioOut ${_quote(outPath)}';
+          } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly &&
+              project.segments.isNotEmpty) {
             final gatedFilter = buildDialogueGatedAudioFilter(
               project.segments,
               audioChannels: probe.audioChannels,
@@ -827,12 +909,20 @@ class FfmpegService {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -map 0:a:0? '
                 '$codecArgs $audioOut ${_quote(outPath)}';
           }
-        } else if (!probe.hasAudio) {
+        } else if (!probe.hasAudio || effectiveMode == OriginalAudioMode.muteAll) {
+          // Pure Khmer dubbed voice only (Mute All)!
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
+              '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18,alimiter=limit=0.95[dub]" '
               '-map 0:v:0 -map "[dub]" $codecArgs -shortest $audioOut ${_quote(outPath)}';
-        } else if (removeOriginalVoice) {
-          // Dialogue-gated Mid-Side vocal removal + instant 150ms release, PTS-locked!
+        } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly && hasNoVocals) {
+          // High-quality AI / Fast FFmpeg no_vocals.wav (BGM + SFX) mixed with Edge TTS
+          // using `amix=normalize=0` + `alimiter` so voice never drops or clips!
+          return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} -i ${_quote(noVocalsWavPath!)} '
+              '-filter_complex "[2:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$bgVolStr[bg];'
+              '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+              '[bg][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
+              '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
+        } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly) {
           final gatedFilter = buildDialogueGatedAudioFilter(
             project.segments,
             audioChannels: probe.audioChannels,
@@ -842,15 +932,19 @@ class FfmpegService {
               '-filter_complex "$gatedFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
-              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
               '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else {
-          final origVolume =
-              backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
+          // Ducking 20%: original audio drops to 20% while Khmer speaks!
+          final duckFilter = buildDucking20Filter(
+            project.segments,
+            backgroundVolume: math.max(0.20, backgroundAudioVolume),
+          );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
+              '-filter_complex "$duckFilter;'
+              '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
-              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
               '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         }
       }

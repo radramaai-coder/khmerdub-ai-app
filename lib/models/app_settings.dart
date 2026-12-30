@@ -24,6 +24,29 @@ enum TranscribeEngine {
   }
 }
 
+enum VocalRemoverEngine {
+  aiOnnx,
+  fastFfmpeg;
+
+  String get title {
+    switch (this) {
+      case VocalRemoverEngine.aiOnnx:
+        return 'AI Vocal Remover (Offline)';
+      case VocalRemoverEngine.fastFfmpeg:
+        return 'Fast FFmpeg Filter';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case VocalRemoverEngine.aiOnnx:
+        return 'បំបែក no_vocals.wav ក្នុង Isolate (គុណភាពខ្ពស់ • ប្រើ ONNX បើមាន)';
+      case VocalRemoverEngine.fastFfmpeg:
+        return 'លឿនបំផុត (pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0)';
+    }
+  }
+}
+
 class KhmerVoiceOption {
   final String id;
   final String displayName;
@@ -77,6 +100,7 @@ class AppSettings {
   final bool backgroundMusicBatch;
   final int parallelTtsConcurrency;
   final double backgroundAudioVolume;
+  final VocalRemoverEngine vocalRemoverEngine;
 
   const AppSettings({
     this.transcribeEngine = TranscribeEngine.sherpaOnnx,
@@ -91,6 +115,7 @@ class AppSettings {
     this.backgroundMusicBatch = false,
     this.parallelTtsConcurrency = 3,
     this.backgroundAudioVolume = 0.32,
+    this.vocalRemoverEngine = VocalRemoverEngine.aiOnnx,
   });
 
   AppSettings copyWith({
@@ -106,6 +131,7 @@ class AppSettings {
     bool? backgroundMusicBatch,
     int? parallelTtsConcurrency,
     double? backgroundAudioVolume,
+    VocalRemoverEngine? vocalRemoverEngine,
   }) {
     return AppSettings(
       transcribeEngine: transcribeEngine ?? this.transcribeEngine,
@@ -124,6 +150,7 @@ class AppSettings {
           (parallelTtsConcurrency ?? this.parallelTtsConcurrency).clamp(2, 3),
       backgroundAudioVolume:
           (backgroundAudioVolume ?? this.backgroundAudioVolume).clamp(0.0, 1.0),
+      vocalRemoverEngine: vocalRemoverEngine ?? this.vocalRemoverEngine,
     );
   }
 
@@ -140,6 +167,7 @@ class AppSettings {
         'backgroundMusicBatch': backgroundMusicBatch,
         'parallelTtsConcurrency': parallelTtsConcurrency,
         'backgroundAudioVolume': backgroundAudioVolume,
+        'vocalRemoverEngine': vocalRemoverEngine.name,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -147,6 +175,11 @@ class AppSettings {
     final engine = TranscribeEngine.values.firstWhere(
       (e) => e.name == engineName,
       orElse: () => TranscribeEngine.sherpaOnnx,
+    );
+    final vocalEngineName = json['vocalRemoverEngine'] as String? ?? 'aiOnnx';
+    final vocalEngine = VocalRemoverEngine.values.firstWhere(
+      (e) => e.name == vocalEngineName,
+      orElse: () => VocalRemoverEngine.aiOnnx,
     );
     final exportName = json['defaultExportFormat'] as String? ?? 'original';
     final defaultExport = ExportFormat.values.firstWhere(
@@ -176,6 +209,7 @@ class AppSettings {
       backgroundAudioVolume:
           ((json['backgroundAudioVolume'] as num?)?.toDouble() ?? 0.32)
               .clamp(0.0, 1.0),
+      vocalRemoverEngine: vocalEngine,
     );
   }
 }

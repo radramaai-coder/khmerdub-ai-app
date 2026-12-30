@@ -24,6 +24,7 @@ import '../services/gender_ai_service.dart';
 import '../services/sherpa_onnx_service.dart';
 import '../services/srt_segmenter.dart';
 import '../services/storage_cleanup_service.dart';
+import '../services/vocal_remover_service.dart';
 
 class PipelineStepException implements Exception {
   final PipelineStep step;
@@ -182,6 +183,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  final VocalRemoverService vocalRemoverService = VocalRemoverService();
+
   // Local AI Models state
   List<LocalModelStatus> _localModels = const [
     LocalModelStatus(
@@ -193,7 +196,14 @@ class AppState extends ChangeNotifier {
     LocalModelStatus(
       id: 'gender_ai',
       name: 'Gender AI ([ប្រុស]/[ស្រី])',
-      description: 'ម៉ូដែលវិភាគភេទអ្នកនិយាយ Offline ដោយ F0 Pitch DSP & ONNX',
+      description: 'ម៉ូដែលវិភាគភេទអ្នកនិយាយ Offline ដោយ YIN Pitch + Formant & ONNX',
+      isInstalled: true,
+      builtInFallbackReady: true,
+    ),
+    LocalModelStatus(
+      id: 'vocal_remover',
+      name: 'Vocal Remover Model (BGM & SFX)',
+      description: 'បំបែក no_vocals.wav (ONNX / Fast FFmpeg pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0)',
       isInstalled: true,
       builtInFallbackReady: true,
     ),
@@ -384,15 +394,83 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void toggleActiveProjectRemoveOriginalVoice(bool value) {
+    setActiveProjectOriginalAudioMode(
+      value ? OriginalAudioMode.removeVocalsOnly : OriginalAudioMode.ducking20,
+    );
+  }
+
+  /// Switches the active project between the 3 explicit original-audio modes:
+  /// 1. `removeVocalsOnly` — លុបតែសំឡេងនិយាយ (ទុក BGM & SFX)
+  /// 2. `muteAll` — បិទសំឡេងដើមទាំងស្រុង (Mute All)
+  /// 3. `ducking20` — រក្សាសំឡេងដើមតិចៗ (Ducking 20%)
+  void setActiveProjectOriginalAudioMode(OriginalAudioMode mode) {
     final proj = activeProject;
     if (proj == null) return;
     final updated = proj.copyWith(
-      removeOriginalVoice: value,
+      originalAudioMode: mode,
       clearPreviewVideoPath: true,
     );
     _replaceProject(updated);
     if (updated.hasGeneratedVoices && !_isGeneratingVoices && !_isExportingVideo) {
       unawaited(_rebuildPreviewVideoQuietly(updated));
+    }
+  }
+
+  /// Ensures `no_vocals.wav` exists in checkpoint cache (running AI Isolate or
+  /// Fast FFmpeg fallback with 2x auto-retry & instant cancel support).
+  Future<VideoProject> _ensureNoVocalsWavCheckpoint(
+    VideoProject project, {
+    bool Function()? isCancelled,
+    void Function(double progress, String status)? onProgress,
+  }) async {
+    if (project.originalAudioMode != OriginalAudioMode.removeVocalsOnly) {
+      return project;
+    }
+    if (project.checkpoint.hasValidNoVocalsWav) {
+      return project;
+    }
+
+    final probe = await ffmpegService.probeVideo(project.videoPath);
+    if (!probe.hasAudio) return project;
+
+    try {
+      final result = await RetryHelper.runWithAutoRetry(
+        (_) => vocalRemoverService.separateVocalsToNoVocalsWav(
+          videoPath: project.videoPath,
+          audioChannels: probe.audioChannels,
+          durationMs: probe.durationMs,
+          preferAiMode: _settings.vocalRemoverEngine == VocalRemoverEngine.aiOnnx,
+          isCancelled: isCancelled,
+          onProgress: onProgress,
+        ),
+        isCancelled: isCancelled,
+        onRetry: (n, max, _) => onProgress?.call(
+          0.15,
+          'កំពុង Refresh Vocal Remover ($n/$max)...',
+        ),
+      );
+      final updated = project.copyWith(
+        checkpoint: project.checkpoint.copyWith(
+          noVocalsWavPath: result.noVocalsWavPath,
+          clearLastFailedStep: true,
+          clearLastError: true,
+        ),
+      );
+      _replaceProject(updated);
+      return updated;
+    } on OperationCancelledException {
+      rethrow;
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      _replaceProject(
+        project.copyWith(
+          checkpoint: project.checkpoint.copyWith(
+            lastFailedStep: PipelineStep.vocalRemoval,
+            lastError: msg,
+          ),
+        ),
+      );
+      throw PipelineStepException(PipelineStep.vocalRemoval, msg);
     }
   }
 
@@ -418,22 +496,32 @@ class AppState extends ChangeNotifier {
 
   Future<void> _rebuildPreviewVideoQuietly(VideoProject proj) async {
     try {
+      var working = proj;
+      if (working.originalAudioMode == OriginalAudioMode.removeVocalsOnly &&
+          !working.checkpoint.hasValidNoVocalsWav) {
+        try {
+          working = await _ensureNoVocalsWavCheckpoint(working);
+        } catch (_) {}
+      }
       final previewPath = await ffmpegService.buildDubbedPreviewVideo(
-        project: proj,
-        removeOriginalVoice: proj.removeOriginalVoice,
-        keepBackgroundMusic: !proj.removeOriginalVoice,
+        project: working,
+        removeOriginalVoice: working.removeOriginalVoice,
+        keepBackgroundMusic: !working.removeOriginalVoice,
         alignSpeechSpeedPreservePitch: _settings.alignSpeechSpeedPreservePitch,
+        audioMode: working.originalAudioMode,
+        noVocalsWavPath: working.checkpoint.noVocalsWavPath,
         backgroundAudioVolume: _settings.backgroundAudioVolume,
       );
       final latest = _projects.firstWhere(
-        (p) => p.id == proj.id,
-        orElse: () => proj,
+        (p) => p.id == working.id,
+        orElse: () => working,
       );
-      if (latest.removeOriginalVoice == proj.removeOriginalVoice) {
+      if (latest.originalAudioMode == working.originalAudioMode) {
         _replaceProject(
           latest.copyWith(
             previewVideoPath: previewPath,
-            previewRemovedOriginalVoice: proj.removeOriginalVoice,
+            previewRemovedOriginalVoice: working.removeOriginalVoice,
+            previewAudioMode: working.originalAudioMode,
           ),
         );
       }
@@ -956,7 +1044,29 @@ class AppState extends ChangeNotifier {
       // Automatically bake synchronized Khmer audio into Preview MP4 (-c:v copy ~1-2s)
       // so Editor Video Player previews the REAL dubbed video BEFORE Export!
       if (!_editorCancelRequested && updatedProj.hasGeneratedVoices) {
-        _editorProgress = 0.84;
+        if (updatedProj.originalAudioMode == OriginalAudioMode.removeVocalsOnly &&
+            !updatedProj.checkpoint.hasValidNoVocalsWav) {
+          _editorProgress = 0.80;
+          _editorStatusText = 'AI Vocal Remover៖ កំពុងបំបែក no_vocals.wav (BGM & SFX)...';
+          notifyListeners();
+          try {
+            updatedProj = await _ensureNoVocalsWavCheckpoint(
+              updatedProj,
+              isCancelled: () => _editorCancelRequested,
+              onProgress: (p, status) {
+                _editorProgress = 0.78 + (p.clamp(0.0, 1.0) * 0.08);
+                _editorStatusText = status;
+                notifyListeners();
+              },
+            );
+          } on OperationCancelledException {
+            _editorStatusText = 'បានបោះបង់ Vocal Remover (រក្សា Checkpoint រួចហើយ)';
+            return;
+          } catch (_) {
+            // Fall back cleanly to inline dialogue-gated Mid-Side filter if separation fails.
+          }
+        }
+        _editorProgress = 0.86;
         _editorStatusText = 'កំពុងបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូ Preview...';
         notifyListeners();
         try {
@@ -966,10 +1076,12 @@ class AppState extends ChangeNotifier {
             keepBackgroundMusic: !updatedProj.removeOriginalVoice,
             alignSpeechSpeedPreservePitch:
                 _settings.alignSpeechSpeedPreservePitch,
+            audioMode: updatedProj.originalAudioMode,
+            noVocalsWavPath: updatedProj.checkpoint.noVocalsWavPath,
             backgroundAudioVolume: _settings.backgroundAudioVolume,
             isCancelled: () => _editorCancelRequested,
             onProgress: (p, status) {
-              _editorProgress = 0.82 + (p.clamp(0.0, 1.0) * 0.17);
+              _editorProgress = 0.86 + (p.clamp(0.0, 1.0) * 0.13);
               _editorStatusText = status;
               notifyListeners();
             },
@@ -977,6 +1089,7 @@ class AppState extends ChangeNotifier {
           updatedProj = updatedProj.copyWith(
             previewVideoPath: previewPath,
             previewRemovedOriginalVoice: updatedProj.removeOriginalVoice,
+            previewAudioMode: updatedProj.originalAudioMode,
             statusMessage: 'Preview សំឡេងខ្មែររួចរាល់ (មុន Export)',
           );
           _replaceProject(updatedProj);
@@ -1418,6 +1531,29 @@ class AppState extends ChangeNotifier {
         }
       }
 
+      if (format != ExportFormat.srtOnly &&
+          workingProj.originalAudioMode == OriginalAudioMode.removeVocalsOnly &&
+          !workingProj.checkpoint.hasValidNoVocalsWav) {
+        _editorStatusText = 'AI Vocal Remover៖ កំពុងបំបែក no_vocals.wav (BGM & SFX)...';
+        notifyListeners();
+        workingProj = await _ensureNoVocalsWavCheckpoint(
+          workingProj,
+          isCancelled: () => _editorCancelRequested,
+          onProgress: (p, status) {
+            if (_editorCancelRequested) return;
+            _editorProgress = 0.08 + (p.clamp(0.0, 1.0) * 0.14);
+            _editorStatusText = status;
+            notifyListeners();
+            unawaited(
+              backgroundTaskService.updateJob(
+                title: 'KhmerDub AI • Vocal Remover (${(p * 100).round()}%)',
+                text: status,
+              ),
+            );
+          },
+        );
+      }
+
       if (_editorCancelRequested) {
         throw const OperationCancelledException();
       }
@@ -1430,6 +1566,9 @@ class AppState extends ChangeNotifier {
           keepBackgroundMusic: !workingProj.removeOriginalVoice,
           alignSpeechSpeedPreservePitch:
               _settings.alignSpeechSpeedPreservePitch,
+          audioMode: workingProj.originalAudioMode,
+          noVocalsWavPath: workingProj.checkpoint.noVocalsWavPath,
+          backgroundAudioVolume: _settings.backgroundAudioVolume,
           isCancelled: () => _editorCancelRequested,
           onProgress: (p, status) {
             if (_editorCancelRequested) return;
@@ -1820,9 +1959,34 @@ class AppState extends ChangeNotifier {
               exportedPath = project.exportedVideoPath!;
               updateItem(BatchStage.exporting, 0.95, 'ប្រើឯកសារ Export រួចហើយ...');
             } else {
+              final batchAudioMode = _settings.removeOriginalVoiceOnExport
+                  ? OriginalAudioMode.removeVocalsOnly
+                  : OriginalAudioMode.ducking20;
+              if (batchAudioMode == OriginalAudioMode.removeVocalsOnly &&
+                  !project.checkpoint.hasValidNoVocalsWav) {
+                currentStep = PipelineStep.vocalRemoval;
+                updateItem(
+                  BatchStage.exporting,
+                  0.80,
+                  'AI Vocal Remover៖ កំពុងបំបែក no_vocals.wav...',
+                );
+                project = await _ensureNoVocalsWavCheckpoint(
+                  project.copyWith(originalAudioMode: batchAudioMode),
+                  isCancelled: () => _batchCancelRequested,
+                  onProgress: (p, status) {
+                    if (_batchCancelRequested) return;
+                    updateItem(
+                      BatchStage.exporting,
+                      0.80 + p * 0.05,
+                      status,
+                    );
+                  },
+                );
+              }
+              currentStep = PipelineStep.exportVideo;
               updateItem(
                 BatchStage.exporting,
-                0.82,
+                0.85,
                 'Exporting Video (${_settings.defaultExportFormat.shortLabel})...',
               );
               exportedPath = await RetryHelper.runWithAutoRetry(
@@ -1833,13 +1997,15 @@ class AppState extends ChangeNotifier {
                   keepBackgroundMusic: _settings.backgroundMusicBatch,
                   alignSpeechSpeedPreservePitch:
                       _settings.alignSpeechSpeedPreservePitch,
+                  audioMode: batchAudioMode,
+                  noVocalsWavPath: project.checkpoint.noVocalsWavPath,
                   backgroundAudioVolume: _settings.backgroundAudioVolume,
                   isCancelled: () => _batchCancelRequested,
                   onProgress: (p, status) {
                     if (_batchCancelRequested) return;
                     updateItem(
                       BatchStage.exporting,
-                      0.82 + p * 0.14,
+                      0.85 + p * 0.11,
                       'Exporting Video: ${(p * 100).round()}%',
                     );
                   },
@@ -2105,12 +2271,17 @@ class AppState extends ChangeNotifier {
   Future<void> refreshLocalModelStatuses() async {
     final sherpaInfo = await sherpaOnnxService.inspectModel();
     final genderInfo = await genderAiService.inspectModel();
+    final vocalInfo = await vocalRemoverService.inspectModel();
 
     final sherpaDesc = !sherpaInfo.isInstalled
         ? 'SenseVoice-Small HD (zh/en/ja/ko/yue) • ស្រង់សំឡេង Offline ច្បាស់បំផុតលើ arm64-v8a'
         : sherpaInfo.isHighPrecisionSenseVoice
             ? 'SenseVoice HD (ច្បាស់បំផុត + Adaptive VAD + លុប BGM) • ត្រៀមរួច Offline'
             : 'កំពុងប្រើ ${sherpaInfo.detectedType} (ចាស់) • ណែនាំ Upgrade ទៅ SenseVoice HD ដើម្បីស្រង់សំឡេងច្បាស់ជាង 5x';
+
+    final vocalDesc = vocalInfo.isInstalled
+        ? 'ONNX (${vocalInfo.modelFileName ?? "model.onnx"}) + Isolate • បំបែក no_vocals.wav (BGM & SFX)'
+        : 'មិនទាន់មាន ONNX — ប្រើ Fast FFmpeg Fallback (pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0)';
 
     _localModels = [
       LocalModelStatus(
@@ -2126,15 +2297,44 @@ class AppState extends ChangeNotifier {
         id: 'gender_ai',
         name: 'Gender AI ([ប្រុស]/[ស្រី])',
         description: genderInfo.hasCustomOnnx
-            ? 'ប្រើ ONNX Gender Model + F0 Pitch DSP (Offline)'
-            : 'ប្រើ Acoustic F0 Pitch DSP Offline ត្រៀមរួចជាស្រេច',
+            ? 'ប្រើ ONNX Gender Model + YIN Pitch + Formant (Offline)'
+            : 'ប្រើ YIN Pitch + Formant Offline ត្រៀមរួចជាស្រេច',
         isInstalled: true,
         sizeBytes: genderInfo.sizeBytes,
         localPath: genderInfo.path,
         builtInFallbackReady: true,
       ),
+      LocalModelStatus(
+        id: 'vocal_remover',
+        name: 'Vocal Remover Model (BGM & SFX)',
+        description: vocalDesc,
+        isInstalled: vocalInfo.isInstalled,
+        sizeBytes: vocalInfo.sizeBytes,
+        localPath: vocalInfo.modelPath ?? vocalInfo.modelDir,
+        builtInFallbackReady: true,
+      ),
     ];
     notifyListeners();
+  }
+
+  Future<void> importVocalRemoverModelFile() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'ជ្រើសរើសម៉ូដែល Vocal Remover (.onnx)',
+      type: FileType.any,
+    );
+    final firstPath = files
+        .map((f) => f.path)
+        .whereType<String>()
+        .firstWhere((p) => p.isNotEmpty, orElse: () => '');
+    if (firstPath.isEmpty) return;
+
+    await vocalRemoverService.importModelFile(firstPath);
+    await refreshLocalModelStatuses();
+  }
+
+  Future<void> deleteVocalRemoverModel() async {
+    await vocalRemoverService.deleteModels();
+    await refreshLocalModelStatuses();
   }
 
   Future<void> downloadSherpaOnnxModel() async {

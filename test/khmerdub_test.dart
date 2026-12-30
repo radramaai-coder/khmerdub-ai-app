@@ -25,6 +25,7 @@ import 'package:khmerdub_ai/services/gender_ai_service.dart';
 import 'package:khmerdub_ai/services/sherpa_onnx_service.dart';
 import 'package:khmerdub_ai/services/srt_segmenter.dart';
 import 'package:khmerdub_ai/services/storage_cleanup_service.dart';
+import 'package:khmerdub_ai/services/vocal_remover_service.dart';
 
 void main() {
   group('SrtSegmenter (Short 1–3s Phrases, Dialogue-Only Music/Singing Filter & SRT)', () {
@@ -1225,6 +1226,74 @@ void main() {
         sampleRate: sr,
       );
       expect(unsplit.length, equals(1));
+    });
+  });
+
+  group('VocalRemoverService & 3 Original Audio Modes (v2.4.0)', () {
+    test('uses pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0 for Fast FFmpeg fallback and safe mono notch', () {
+      expect(
+        VocalRemoverService.fastStereoVocalFilter,
+        equals('pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0'),
+      );
+      final stereo = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 2);
+      expect(stereo, contains('pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0'));
+
+      final mono = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 1);
+      expect(mono, isNot(contains('pan=stereo')));
+      expect(mono, contains('equalizer=f=1100'));
+    });
+
+    test('suppressCenterVocalSample removes center dialogue while keeping stereo side BGM intact', () {
+      // Pure center vocal (L == R == 0.8) -> strongly suppressed!
+      final vocal = VocalRemoverService.suppressCenterVocalSample(
+        left: 0.8,
+        right: 0.8,
+        midGain: 0.12,
+      );
+      expect(vocal.left.abs(), lessThan(0.12));
+      expect(vocal.right.abs(), lessThan(0.12));
+
+      // Pure wide stereo BGM/SFX (L = 0.6, R = -0.6) -> preserved 100%!
+      final bgm = VocalRemoverService.suppressCenterVocalSample(
+        left: 0.6,
+        right: -0.6,
+        midGain: 0.12,
+      );
+      expect(bgm.left, closeTo(0.6, 0.001));
+      expect(bgm.right, closeTo(-0.6, 0.001));
+    });
+
+    test('buildDucking20Filter ducks original audio to 0.20 during speech and persists 3 audio modes + no_vocals checkpoint', () {
+      const segs = [
+        SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
+      ];
+      final duck = FfmpegService.buildDucking20Filter(segs, backgroundVolume: 0.45);
+      expect(duck, contains("volume=0.20:enable='between(t,1.000,2.650)'"));
+      expect(duck, contains("volume=0.45:enable='not(between(t,1.000,2.650))'"));
+
+      // AppSettings persists VocalRemoverEngine
+      final s = const AppSettings().copyWith(vocalRemoverEngine: VocalRemoverEngine.fastFfmpeg);
+      expect(
+        AppSettings.fromJson(s.toJson()).vocalRemoverEngine,
+        equals(VocalRemoverEngine.fastFfmpeg),
+      );
+
+      // VideoProject persists OriginalAudioMode + previewAudioMode + checkpoint.noVocalsWavPath
+      final now = DateTime(2026, 12, 30);
+      final pItem = VideoProject(
+        id: 'p_vr',
+        title: 'Drama.mp4',
+        videoPath: '/tmp/Drama.mp4',
+        originalAudioMode: OriginalAudioMode.muteAll,
+        previewAudioMode: OriginalAudioMode.removeVocalsOnly,
+        checkpoint: const ProjectCheckpoint(noVocalsWavPath: '/tmp/no_vocals_abc.wav'),
+        createdAt: now,
+        updatedAt: now,
+      );
+      final restored = VideoProject.fromJson(pItem.toJson());
+      expect(restored.originalAudioMode, equals(OriginalAudioMode.muteAll));
+      expect(restored.previewAudioMode, equals(OriginalAudioMode.removeVocalsOnly));
+      expect(restored.checkpoint.noVocalsWavPath, equals('/tmp/no_vocals_abc.wav'));
     });
   });
 

@@ -559,49 +559,122 @@ class SettingsScreen extends StatelessWidget {
 
         const SizedBox(height: 14),
 
-        // 5. Local AI Models Manager (Sherpa-ONNX & Gender AI)
+        // 5. Local AI Models Manager (Sherpa-ONNX, Gender AI & Vocal Remover)
         _SettingsSectionCard(
           icon: Icons.memory_rounded,
           title: 'គ្រប់គ្រង Local AI Models (arm64-v8a)',
           child: Column(
-            children: state.localModels
-                .map(
-                  (model) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _LocalModelCard(
-                      model: model,
-                      onDownload: model.id == 'sherpa_onnx'
-                          ? () async {
-                              try {
-                                await state.downloadSherpaOnnxModel();
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('ទាញយក SenseVoice HD + Silero VAD រួចរាល់!'),
-                                    backgroundColor: AppColors.success,
-                                  ),
-                                );
-                              } catch (e) {
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('ទាញយកបរាជ័យ៖ $e'),
-                                    backgroundColor: AppColors.danger,
-                                  ),
-                                );
-                              }
-                            }
-                          : null,
-                      onImport: model.id == 'sherpa_onnx'
-                          ? () => state.importSherpaOnnxModelFiles()
-                          : null,
-                      onDelete: model.id == 'sherpa_onnx' && model.isInstalled
-                          ? () => state.deleteSherpaOnnxModel()
-                          : null,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'ម៉ាស៊ីន Vocal Remover (លុបសំឡេងនិយាយ ទុក BGM & SFX)',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  for (final engine in VocalRemoverEngine.values) ...[
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => state.updateSettings(
+                          settings.copyWith(vocalRemoverEngine: engine),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: settings.vocalRemoverEngine == engine
+                                ? AppColors.primaryStart.withValues(alpha: 0.22)
+                                : AppColors.background,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: settings.vocalRemoverEngine == engine
+                                  ? AppColors.primaryStart
+                                  : AppColors.border,
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Text(
+                                engine.title,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: settings.vocalRemoverEngine == engine
+                                      ? const Color(0xFFE9D5FF)
+                                      : AppColors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                engine == VocalRemoverEngine.aiOnnx
+                                    ? 'ONNX / Isolate'
+                                    : 'Fast FFmpeg',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
+                    if (engine == VocalRemoverEngine.aiOnnx)
+                      const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              ...state.localModels.map(
+                (model) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _LocalModelCard(
+                    model: model,
+                    onDownload: model.id == 'sherpa_onnx'
+                        ? () async {
+                            try {
+                              await state.downloadSherpaOnnxModel();
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('ទាញយក SenseVoice HD + Silero VAD រួចរាល់!'),
+                                  backgroundColor: AppColors.success,
+                                ),
+                              );
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('ទាញយកបរាជ័យ៖ $e'),
+                                  backgroundColor: AppColors.danger,
+                                ),
+                              );
+                            }
+                          }
+                        : null,
+                    onImport: model.id == 'sherpa_onnx'
+                        ? () => state.importSherpaOnnxModelFiles()
+                        : (model.id == 'vocal_remover'
+                            ? () => state.importVocalRemoverModelFile()
+                            : null),
+                    onDelete: model.id == 'sherpa_onnx' && model.isInstalled
+                        ? () => state.deleteSherpaOnnxModel()
+                        : (model.id == 'vocal_remover' && model.isInstalled
+                            ? () => state.deleteVocalRemoverModel()
+                            : null),
                   ),
-                )
-                .toList(),
+                ),
+              ),
+            ],
           ),
         ),
 

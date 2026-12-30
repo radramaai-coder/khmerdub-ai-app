@@ -95,6 +95,51 @@ enum ExportFormat {
   }
 }
 
+/// How original video audio is handled when mixing Khmer Edge TTS dubbing.
+enum OriginalAudioMode {
+  /// Remove only spoken vocals & keep BGM + SFX (`no_vocals.wav` + `amix=normalize=0` + `alimiter`).
+  removeVocalsOnly,
+
+  /// Mute original audio 100% — output pure Khmer dubbed voice only.
+  muteAll,
+
+  /// Duck original audio down to 20% while Khmer characters speak.
+  ducking20;
+
+  String get title {
+    switch (this) {
+      case OriginalAudioMode.removeVocalsOnly:
+        return 'លុបតែសំឡេងនិយាយ (ទុក BGM & SFX)';
+      case OriginalAudioMode.muteAll:
+        return 'បិទសំឡេងដើមទាំងស្រុង (Mute All)';
+      case OriginalAudioMode.ducking20:
+        return 'រក្សាសំឡេងដើមតិចៗ (Ducking 20%)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case OriginalAudioMode.removeVocalsOnly:
+        return 'ទុក BGM & SFX';
+      case OriginalAudioMode.muteAll:
+        return 'Mute All';
+      case OriginalAudioMode.ducking20:
+        return 'Ducking 20%';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case OriginalAudioMode.removeVocalsOnly:
+        return 'លាយ no_vocals.wav ជាមួយ Edge TTS (amix=normalize=0 + alimiter)';
+      case OriginalAudioMode.muteAll:
+        return 'ទុកតែសំឡេងខ្មែរសុទ្ធ គ្មានសំឡេងដើម';
+      case OriginalAudioMode.ducking20:
+        return 'បន្ថយសំឡេងដើមមក 20% ពេលតួអង្គខ្មែរនិយាយ';
+    }
+  }
+}
+
 class VideoProject {
   static final RegExp _naturalTokenRegex = RegExp(r'\d+|\D+');
 
@@ -139,6 +184,8 @@ class VideoProject {
   final String? statusMessage;
   final List<SrtSegment> segments;
   final bool removeOriginalVoice;
+  final OriginalAudioMode originalAudioMode;
+  final OriginalAudioMode? previewAudioMode;
   final bool isBatchOnly;
   final ProjectCheckpoint checkpoint;
   final int lastVideoPositionMs;
@@ -163,6 +210,8 @@ class VideoProject {
     this.statusMessage,
     this.segments = const [],
     this.removeOriginalVoice = true,
+    this.originalAudioMode = OriginalAudioMode.removeVocalsOnly,
+    this.previewAudioMode,
     this.isBatchOnly = false,
     this.checkpoint = const ProjectCheckpoint(),
     this.lastVideoPositionMs = 0,
@@ -232,6 +281,7 @@ class VideoProject {
     String? thumbnailPath,
     String? previewVideoPath,
     bool? previewRemovedOriginalVoice,
+    OriginalAudioMode? previewAudioMode,
     bool clearPreviewVideoPath = false,
     String? exportedVideoPath,
     String? exportedSrtPath,
@@ -245,12 +295,23 @@ class VideoProject {
     bool clearStatusMessage = false,
     List<SrtSegment>? segments,
     bool? removeOriginalVoice,
+    OriginalAudioMode? originalAudioMode,
     bool? isBatchOnly,
     ProjectCheckpoint? checkpoint,
     int? lastVideoPositionMs,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
+    final nextMode = originalAudioMode ??
+        (removeOriginalVoice != null
+            ? (removeOriginalVoice
+                ? OriginalAudioMode.removeVocalsOnly
+                : OriginalAudioMode.ducking20)
+            : this.originalAudioMode);
+    final nextRemoveFlag = removeOriginalVoice ??
+        (originalAudioMode != null
+            ? originalAudioMode != OriginalAudioMode.ducking20
+            : this.removeOriginalVoice);
     return VideoProject(
       id: id ?? this.id,
       title: title ?? this.title,
@@ -262,6 +323,9 @@ class VideoProject {
       previewRemovedOriginalVoice: clearPreviewVideoPath
           ? null
           : (previewRemovedOriginalVoice ?? this.previewRemovedOriginalVoice),
+      previewAudioMode: clearPreviewVideoPath
+          ? null
+          : (previewAudioMode ?? this.previewAudioMode),
       exportedVideoPath: exportedVideoPath ?? this.exportedVideoPath,
       exportedSrtPath: exportedSrtPath ?? this.exportedSrtPath,
       sourceCodec: sourceCodec ?? this.sourceCodec,
@@ -273,7 +337,8 @@ class VideoProject {
       statusMessage:
           clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
       segments: segments ?? this.segments,
-      removeOriginalVoice: removeOriginalVoice ?? this.removeOriginalVoice,
+      removeOriginalVoice: nextRemoveFlag,
+      originalAudioMode: nextMode,
       isBatchOnly: isBatchOnly ?? this.isBatchOnly,
       checkpoint: checkpoint ?? this.checkpoint,
       lastVideoPositionMs: lastVideoPositionMs ?? this.lastVideoPositionMs,
@@ -289,6 +354,7 @@ class VideoProject {
         'thumbnailPath': thumbnailPath,
         'previewVideoPath': previewVideoPath,
         'previewRemovedOriginalVoice': previewRemovedOriginalVoice,
+        'previewAudioMode': previewAudioMode?.name,
         'exportedVideoPath': exportedVideoPath,
         'exportedSrtPath': exportedSrtPath,
         'sourceCodec': sourceCodec,
@@ -300,6 +366,7 @@ class VideoProject {
         'statusMessage': statusMessage,
         'segments': segments.map((s) => s.toJson()).toList(),
         'removeOriginalVoice': removeOriginalVoice,
+        'originalAudioMode': originalAudioMode.name,
         'isBatchOnly': isBatchOnly,
         'checkpoint': checkpoint.toJson(),
         'lastVideoPositionMs': lastVideoPositionMs,
@@ -315,6 +382,25 @@ class VideoProject {
     );
     final rawSegments = json['segments'] as List<dynamic>? ?? const [];
     final rawCheckpoint = json['checkpoint'];
+    final legacyRemove = json['removeOriginalVoice'] as bool? ?? true;
+    final modeStr = json['originalAudioMode'] as String?;
+    final mode = modeStr != null
+        ? OriginalAudioMode.values.firstWhere(
+            (e) => e.name == modeStr,
+            orElse: () => legacyRemove
+                ? OriginalAudioMode.removeVocalsOnly
+                : OriginalAudioMode.ducking20,
+          )
+        : (legacyRemove
+            ? OriginalAudioMode.removeVocalsOnly
+            : OriginalAudioMode.ducking20);
+    final previewModeStr = json['previewAudioMode'] as String?;
+    final previewMode = previewModeStr != null
+        ? OriginalAudioMode.values.firstWhere(
+            (e) => e.name == previewModeStr,
+            orElse: () => OriginalAudioMode.removeVocalsOnly,
+          )
+        : null;
     return VideoProject(
       id: json['id'] as String? ?? '',
       title: json['title'] as String? ?? 'Untitled Video',
@@ -323,6 +409,7 @@ class VideoProject {
       previewVideoPath: json['previewVideoPath'] as String?,
       previewRemovedOriginalVoice:
           json['previewRemovedOriginalVoice'] as bool?,
+      previewAudioMode: previewMode,
       exportedVideoPath: json['exportedVideoPath'] as String?,
       exportedSrtPath: json['exportedSrtPath'] as String?,
       sourceCodec: json['sourceCodec'] as String? ?? 'h264',
@@ -335,7 +422,8 @@ class VideoProject {
       segments: rawSegments
           .map((e) => SrtSegment.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList(),
-      removeOriginalVoice: json['removeOriginalVoice'] as bool? ?? true,
+      removeOriginalVoice: legacyRemove,
+      originalAudioMode: mode,
       isBatchOnly: json['isBatchOnly'] as bool? ?? false,
       checkpoint: rawCheckpoint is Map
           ? ProjectCheckpoint.fromJson(Map<String, dynamic>.from(rawCheckpoint))

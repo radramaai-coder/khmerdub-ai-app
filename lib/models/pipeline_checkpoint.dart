@@ -2,6 +2,7 @@ import 'dart:io';
 
 enum PipelineStep {
   audioExtract,
+  vocalRemoval,
   transcribe,
   genderAi,
   translate,
@@ -12,6 +13,8 @@ enum PipelineStep {
     switch (this) {
       case PipelineStep.audioExtract:
         return 'Audio';
+      case PipelineStep.vocalRemoval:
+        return 'Vocal AI';
       case PipelineStep.transcribe:
         return 'Transcribe';
       case PipelineStep.genderAi:
@@ -38,6 +41,7 @@ enum PipelineStep {
 /// without ever re-running steps or SRT lines that already succeeded.
 class ProjectCheckpoint {
   final String? extractedWavPath;
+  final String? noVocalsWavPath;
   final bool transcribeCompleted;
   final bool genderCompleted;
   final bool translateCompleted;
@@ -49,6 +53,7 @@ class ProjectCheckpoint {
 
   const ProjectCheckpoint({
     this.extractedWavPath,
+    this.noVocalsWavPath,
     this.transcribeCompleted = false,
     this.genderCompleted = false,
     this.translateCompleted = false,
@@ -66,8 +71,17 @@ class ProjectCheckpoint {
     return file.existsSync() && file.lengthSync() > 44;
   }
 
+  bool get hasValidNoVocalsWav {
+    final path = noVocalsWavPath;
+    if (path == null || path.isEmpty) return false;
+    final file = File(path);
+    return file.existsSync() && file.lengthSync() > 44;
+  }
+
   ProjectCheckpoint copyWith({
     String? extractedWavPath,
+    String? noVocalsWavPath,
+    bool clearNoVocalsWavPath = false,
     bool? transcribeCompleted,
     bool? genderCompleted,
     bool? translateCompleted,
@@ -81,6 +95,9 @@ class ProjectCheckpoint {
   }) {
     return ProjectCheckpoint(
       extractedWavPath: extractedWavPath ?? this.extractedWavPath,
+      noVocalsWavPath: clearNoVocalsWavPath
+          ? null
+          : (noVocalsWavPath ?? this.noVocalsWavPath),
       transcribeCompleted: transcribeCompleted ?? this.transcribeCompleted,
       genderCompleted: genderCompleted ?? this.genderCompleted,
       translateCompleted: translateCompleted ?? this.translateCompleted,
@@ -96,6 +113,7 @@ class ProjectCheckpoint {
 
   Map<String, dynamic> toJson() => {
         'extractedWavPath': extractedWavPath,
+        'noVocalsWavPath': noVocalsWavPath,
         'transcribeCompleted': transcribeCompleted,
         'genderCompleted': genderCompleted,
         'translateCompleted': translateCompleted,
@@ -111,6 +129,7 @@ class ProjectCheckpoint {
     final rawIds = json['completedTtsSegmentIds'] as List<dynamic>? ?? const [];
     return ProjectCheckpoint(
       extractedWavPath: json['extractedWavPath'] as String?,
+      noVocalsWavPath: json['noVocalsWavPath'] as String?,
       transcribeCompleted: json['transcribeCompleted'] as bool? ?? false,
       genderCompleted: json['genderCompleted'] as bool? ?? false,
       translateCompleted: json['translateCompleted'] as bool? ?? false,

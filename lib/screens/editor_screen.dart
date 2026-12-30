@@ -944,12 +944,12 @@ class _EditorScreenState extends State<EditorScreen>
                                 color: Color(0xFFA78BFA),
                               ),
                               const SizedBox(width: 8),
-                              const Expanded(
+                              Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      'លុបសំឡេងនិយាយដើម (Remove Voice)',
+                                    const Text(
+                                      'របៀបសំឡេងដើម (AI Vocal Remover)',
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600,
@@ -957,8 +957,8 @@ class _EditorScreenState extends State<EditorScreen>
                                       ),
                                     ),
                                     Text(
-                                      'កាត់សំឡេងតួអង្គដើមភ្លាមៗ (Mid-Side AI) • ភ្លេង/បរិយាកាសនៅរលូន',
-                                      style: TextStyle(
+                                      project.originalAudioMode.subtitle,
+                                      style: const TextStyle(
                                         fontSize: 10.5,
                                         color: AppColors.textSecondary,
                                       ),
@@ -966,11 +966,94 @@ class _EditorScreenState extends State<EditorScreen>
                                   ],
                                 ),
                               ),
-                              Switch(
-                                value: project.removeOriginalVoice,
-                                onChanged: (val) => state
-                                    .toggleActiveProjectRemoveOriginalVoice(val),
-                              ),
+                              if (project.checkpoint.hasValidNoVocalsWav &&
+                                  project.originalAudioMode ==
+                                      OriginalAudioMode.removeVocalsOnly)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.success
+                                        .withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: AppColors.success
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    'no_vocals ✓',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.success,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              for (final mode in OriginalAudioMode.values) ...[
+                                Expanded(
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(9),
+                                    onTap: isBusy
+                                        ? null
+                                        : () => state
+                                            .setActiveProjectOriginalAudioMode(
+                                              mode,
+                                            ),
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 140),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: project.originalAudioMode == mode
+                                            ? AppColors.primaryStart
+                                                .withValues(alpha: 0.24)
+                                            : AppColors.background,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(
+                                          color:
+                                              project.originalAudioMode == mode
+                                                  ? AppColors.primaryStart
+                                                  : AppColors.border,
+                                          width:
+                                              project.originalAudioMode == mode
+                                                  ? 1.5
+                                                  : 1.0,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        mode.shortLabel,
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight:
+                                              project.originalAudioMode == mode
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                          color:
+                                              project.originalAudioMode == mode
+                                                  ? const Color(0xFFE9D5FF)
+                                                  : AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (mode != OriginalAudioMode.values.last)
+                                  const SizedBox(width: 6),
+                              ],
                             ],
                           ),
                           const Divider(height: 12, color: AppColors.border),

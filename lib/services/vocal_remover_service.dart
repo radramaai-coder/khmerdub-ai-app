@@ -60,12 +60,13 @@ class VocalRemoverService {
   /// Builds the FFmpeg audio filter for extracting `no_vocals.wav` (BGM + SFX).
   static String buildFastVocalRemovalFilter({required int audioChannels}) {
     if (audioChannels >= 2) {
-      return '$fastStereoVocalFilter,highpass=f=85,'
-          'equalizer=f=1200:t=q:w=1.2:g=-6';
+      return '$fastStereoVocalFilter,highpass=f=80,'
+          'equalizer=f=1200:t=q:w=1.1:g=-8,'
+          'equalizer=f=2600:t=q:w=1.3:g=-6';
     }
     // Mono audio cannot use stereo subtraction — apply safe speech-band notch instead.
     return 'highpass=f=95,equalizer=f=1100:t=q:w=1.2:g=-14,'
-        'equalizer=f=2400:t=q:w=1.4:g=-10';
+        'equalizer=f=2400:t=q:w=1.4:g=-12';
   }
 
   Future<Directory> getModelDirectory() async {
@@ -222,12 +223,7 @@ class VocalRemoverService {
           0.55,
           'AI Vocal Remover (${modelInfo!.modelFileName ?? "ONNX"})៖ កំពុងបំបែក no_vocals.wav ក្នុង Isolate...',
         );
-        await Isolate.run<void>(() {
-          _isolateAdaptiveMidSideSeparate(
-            inputWavPath: rawWavPath,
-            outputWavPath: outPath,
-          );
-        });
+        await runIsolateMidSide(rawWavPath, outPath);
         _throwIfCancelled(isCancelled);
 
         if (await outFile.exists() && await outFile.length() > 44) {
@@ -292,6 +288,17 @@ class VocalRemoverService {
   /// - Preserves sub-bass (<140 Hz) and airy stereo reverb/music side channels (`L - R`).
   /// - Dynamically attenuates the center vocal band (`140 Hz – 4.2 kHz`) wherever
   ///   center-correlation is strongly vocal-dominant, leaving BGM & SFX crisp!
+  /// Static String-only isolate launcher so `Isolate.run` NEVER captures
+  /// enclosing `AppState`, `AudioPlayer`, or callback closures.
+  static Future<void> runIsolateMidSide(String inputPath, String outputPath) {
+    return Isolate.run<void>(
+      () => _isolateAdaptiveMidSideSeparate(
+        inputWavPath: inputPath,
+        outputWavPath: outputPath,
+      ),
+    );
+  }
+
   static void _isolateAdaptiveMidSideSeparate({
     required String inputWavPath,
     required String outputWavPath,
@@ -345,15 +352,15 @@ class VocalRemoverService {
       midEnv += envAlpha * (midHigh.abs() - midEnv);
       sideEnv += envAlpha * (side.abs() - sideEnv);
       final ratio = midEnv / (sideEnv + 1e-4);
-      final double midGain = ratio > 1.8
-          ? 0.06
-          : ratio > 1.1
-              ? 0.14
-              : 0.28;
+      final double midGain = ratio > 1.65
+          ? 0.03
+          : ratio > 1.05
+              ? 0.09
+              : 0.22;
 
       final cleanMid = midLp + (midHigh * midGain);
-      final outL = ((cleanMid + side * 1.15) * 32767.0).round().clamp(-32768, 32767);
-      final outR = ((cleanMid - side * 1.15) * 32767.0).round().clamp(-32768, 32767);
+      final outL = ((cleanMid + side * 1.18) * 32767.0).round().clamp(-32768, 32767);
+      final outR = ((cleanMid - side * 1.18) * 32767.0).round().clamp(-32768, 32767);
 
       bd.setInt16(off, outL, Endian.little);
       bd.setInt16(off + 2, outR, Endian.little);

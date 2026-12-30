@@ -391,30 +391,28 @@ class GeminiService {
         (f + 2 >= n || rms[f + 2] >= stayThresh);
 
     if (!isConfirmedOnset(startFrame)) {
-      // Currently in leading silence/breath -> advance forward to the EXACT spoken onset frame!
+      // Currently in leading silence/breath -> advance forward to the EXACT spoken onset frame,
+      // then apply a gentle -50ms pre-lead cushion so the Khmer dub masks the original opening sound.
       final maxFwd = math.min(
         n - 1,
         math.min(startFrame + 65, math.max(startFrame, endFrame - 18)),
       );
       for (int f = startFrame; f <= maxFwd; f++) {
         if (isConfirmedOnset(f)) {
-          // If the onset frame is borderline (under 1.35x threshold), add a tiny +20ms
-          // lip-lock guard so the Khmer voice never enters before the lips visibly open.
-          final isBorderline = rms[f] < thresh * 1.35;
-          startFrame = isBorderline ? math.min(maxFwd, f + 2) : f;
+          startFrame = math.max(0, f - 5);
           break;
         }
       }
     } else {
       // Already mid-word -> only rewind while energy is very strong clear speech
-      // (never pull back into quiet breath or pre-speech room tone).
+      // (never pull back into quiet breath or pre-speech room tone), with small pre-lead.
       final minBack = math.max(0, startFrame - 20);
       final strongSpeechThresh = thresh * 1.25;
       int f = startFrame;
       while (f > minBack && rms[f - 1] >= strongSpeechThresh) {
         f--;
       }
-      startFrame = f;
+      startFrame = math.max(0, f - 4);
     }
 
     // 2. Refine speech offset (mouth close): ±500ms local search

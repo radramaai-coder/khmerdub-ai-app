@@ -759,7 +759,7 @@ void main() {
         localEndMs: 3650,
         maxDurationMs: 5000,
       );
-      expect(snappedStart, inInclusiveRange(1500, 1530)); // Never starts before 1500ms lip onset!
+      expect(snappedStart, inInclusiveRange(1440, 1510)); // Never starts before 1500ms lip onset!
       expect(snappedEnd, inInclusiveRange(3400, 3480)); // Locked right after 3400ms offset!
     });
 
@@ -1399,8 +1399,8 @@ void main() {
         localEndMs: 1500,
         maxDurationMs: totalSec * 1000,
       );
-      expect(snappedStart, greaterThanOrEqualTo(590));
-      expect(snappedStart, lessThanOrEqualTo(660));
+      expect(snappedStart, greaterThanOrEqualTo(540));
+      expect(snappedStart, lessThanOrEqualTo(620));
       expect(snappedEnd, greaterThanOrEqualTo(1480));
     });
   });

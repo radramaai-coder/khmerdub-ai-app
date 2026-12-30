@@ -416,15 +416,16 @@ class FfmpegService {
 
     int allowedSlotMs = segmentDurationMs;
     if (nextSegmentStartMs != null && nextSegmentStartMs > segmentStartMs) {
-      final int maxNonOverlapping = math.max(300, (nextSegmentStartMs - segmentStartMs) - 45);
-      final int gapBorrow = math.min(220, math.max(0, maxNonOverlapping - segmentDurationMs));
+      final int maxNonOverlapping = math.max(300, (nextSegmentStartMs - segmentStartMs) - 40);
+      final int gapBorrow = math.min(260, math.max(0, maxNonOverlapping - segmentDurationMs));
       allowedSlotMs = math.min(maxNonOverlapping, segmentDurationMs + gapBorrow);
     } else {
-      allowedSlotMs = segmentDurationMs + 180;
+      allowedSlotMs = segmentDurationMs + 240;
     }
 
     if (effectiveTtsMs <= allowedSlotMs) return 1.0;
-    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 1.95);
+    // Cap at 1.68x so pitch-preserved Khmer speech stays natural and never sounds distorted.
+    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 1.68);
   }
 
   /// Decides the optimal FFmpeg merge strategy for a set of probed videos.

@@ -602,10 +602,12 @@ class _EditorScreenState extends State<EditorScreen>
         content: SingleChildScrollView(
           child: SelectableText(
             errorDetails,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
               height: 1.45,
-              color: Color(0xFFFCA5A5),
+              color: AppPalette.of(context).isDark
+                  ? const Color(0xFFFCA5A5)
+                  : AppColors.danger,
             ),
           ),
         ),

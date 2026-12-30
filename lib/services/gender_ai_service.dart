@@ -152,26 +152,26 @@ class GenderAiService {
         );
       });
 
-      // Stage 3: Context continuity smoothing to stop tiny (<650ms) low-confidence
-      // fragments from flickering erratically mid-turn.
+      // Stage 3: Anti-flicker context continuity smoothing so short or ambiguous
+      // emotional lines never bounce erratically (M → F → M / F → M → F) mid-turn.
       for (int i = 1; i + 1 < resolved.length; i++) {
         final a = analyses[i];
         final cur = splitSegments[i];
         final durMs = cur.endMs - cur.startMs;
         final gapPrev = cur.startMs - splitSegments[i - 1].endMs;
         final gapNext = splitSegments[i + 1].startMs - cur.endMs;
-        final lowAcousticConf = a == null || a.confidence < 0.35;
-        if (lowAcousticConf &&
-            durMs <= 650 &&
-            gapPrev <= 400 &&
-            gapNext <= 400 &&
+        final ambiguousConf = a == null || a.confidence < 0.58;
+        if (ambiguousConf &&
+            durMs <= 1150 &&
+            gapPrev <= 700 &&
+            gapNext <= 700 &&
             resolved[i - 1] == resolved[i + 1] &&
             resolved[i] != resolved[i - 1]) {
           final prevConf =
               analyses[i - 1]?.confidence ?? (hasNeuralPrior ? 0.8 : 0.0);
           final nextConf =
               analyses[i + 1]?.confidence ?? (hasNeuralPrior ? 0.8 : 0.0);
-          if (prevConf >= 0.65 && nextConf >= 0.65) {
+          if (prevConf >= 0.62 && nextConf >= 0.62) {
             resolved[i] = resolved[i - 1];
           }
         }

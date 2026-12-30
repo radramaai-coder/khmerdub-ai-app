@@ -22,6 +22,7 @@ class GeminiApiKey {
   final ApiKeyStatus status;
   final String? lastError;
   final DateTime? lastUsedAt;
+  final DateTime? exhaustedAt;
 
   const GeminiApiKey({
     required this.id,
@@ -30,12 +31,27 @@ class GeminiApiKey {
     this.status = ApiKeyStatus.active,
     this.lastError,
     this.lastUsedAt,
+    this.exhaustedAt,
   });
 
   String get maskedKey {
     final trimmed = apiKey.trim();
     if (trimmed.length <= 10) return '••••••••';
     return '${trimmed.substring(0, 6)}••••••${trimmed.substring(trimmed.length - 4)}';
+  }
+
+  /// Returns true when an exhausted key's cooldown period has elapsed and it
+  /// can be automatically refreshed back to [ApiKeyStatus.active].
+  bool isCooldownElapsed([DateTime? now]) {
+    if (status != ApiKeyStatus.exhausted) return false;
+    final current = now ?? DateTime.now();
+    final refTime = exhaustedAt ?? lastUsedAt;
+    if (refTime == null) return true;
+    final err = lastError ?? '';
+    final cooldown = err.contains('5')
+        ? const Duration(seconds: 15)
+        : const Duration(seconds: 60);
+    return current.difference(refTime) >= cooldown;
   }
 
   GeminiApiKey copyWith({
@@ -46,6 +62,8 @@ class GeminiApiKey {
     String? lastError,
     bool clearError = false,
     DateTime? lastUsedAt,
+    DateTime? exhaustedAt,
+    bool clearExhaustedAt = false,
   }) {
     return GeminiApiKey(
       id: id ?? this.id,
@@ -54,6 +72,8 @@ class GeminiApiKey {
       status: status ?? this.status,
       lastError: clearError ? null : (lastError ?? this.lastError),
       lastUsedAt: lastUsedAt ?? this.lastUsedAt,
+      exhaustedAt:
+          clearExhaustedAt ? null : (exhaustedAt ?? this.exhaustedAt),
     );
   }
 
@@ -64,6 +84,7 @@ class GeminiApiKey {
         'status': status.name,
         'lastError': lastError,
         'lastUsedAt': lastUsedAt?.toIso8601String(),
+        'exhaustedAt': exhaustedAt?.toIso8601String(),
       };
 
   factory GeminiApiKey.fromJson(Map<String, dynamic> json) {
@@ -80,6 +101,9 @@ class GeminiApiKey {
       lastError: json['lastError'] as String?,
       lastUsedAt: json['lastUsedAt'] != null
           ? DateTime.tryParse(json['lastUsedAt'] as String)
+          : null,
+      exhaustedAt: json['exhaustedAt'] != null
+          ? DateTime.tryParse(json['exhaustedAt'] as String)
           : null,
     );
   }

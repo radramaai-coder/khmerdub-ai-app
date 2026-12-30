@@ -57,7 +57,7 @@ class BatchScreen extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.cardSurface,
+      backgroundColor: AppPalette.of(context).cardSurface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -112,11 +112,11 @@ class BatchScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'ភាគដែលមានបញ្ហានឹងបន្តដំណើរការពីចំណុច Checkpoint ចុងក្រោយ ដោយមិនចាប់ផ្តើមពីដំបូងឡើយ។',
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -153,14 +153,14 @@ class BatchScreen extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppColors.cardSurface,
+            color: AppPalette.of(context).cardSurface,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(color: AppPalette.of(context).border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
                   Icon(
                     Icons.auto_awesome_motion_rounded,
@@ -173,7 +173,7 @@ class BatchScreen extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
+                      color: AppPalette.of(context).textPrimary,
                     ),
                   ),
                 ],
@@ -217,9 +217,9 @@ class BatchScreen extends StatelessWidget {
                         child: OutlinedButton.icon(
                           onPressed: () => _handleAddVideos(context),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.textPrimary,
-                            backgroundColor: AppColors.background,
-                            side: const BorderSide(color: AppColors.border),
+                            foregroundColor: AppPalette.of(context).textPrimary,
+                            backgroundColor: AppPalette.of(context).background,
+                            side: BorderSide(color: AppPalette.of(context).border),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(13),
                             ),
@@ -298,7 +298,7 @@ class BatchScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: AppColors.background,
+                    color: AppPalette.of(context).background,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: AppColors.primaryStart.withValues(alpha: 0.45),
@@ -317,10 +317,10 @@ class BatchScreen extends StatelessWidget {
                                   : state.batchStatusMessage,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.textPrimary,
+                                color: AppPalette.of(context).textPrimary,
                               ),
                             ),
                           ),
@@ -341,7 +341,7 @@ class BatchScreen extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: state.batchOverallProgress.clamp(0.02, 1.0),
                           minHeight: 8,
-                          backgroundColor: AppColors.border,
+                          backgroundColor: AppPalette.of(context).border,
                           valueColor: const AlwaysStoppedAnimation<Color>(
                             AppColors.primaryStart,
                           ),
@@ -453,10 +453,10 @@ class BatchScreen extends StatelessWidget {
           children: [
             Text(
               'បញ្ជីវីដេអូក្នុងជួរ (${queue.length})',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 15.5,
                 fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
+                color: AppPalette.of(context).textPrimary,
               ),
             ),
             if (queue.isNotEmpty && !state.isBatchRunning)
@@ -469,10 +469,10 @@ class BatchScreen extends StatelessWidget {
                     style: TextButton.styleFrom(
                       backgroundColor: state.isBatchSelectMode
                           ? AppColors.primaryStart.withValues(alpha: 0.18)
-                          : AppColors.cardSurface,
+                          : AppPalette.of(context).cardSurface,
                       foregroundColor: state.isBatchSelectMode
                           ? const Color(0xFFC4B5FD)
-                          : AppColors.textPrimary,
+                          : AppPalette.of(context).textPrimary,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 6,
@@ -484,7 +484,7 @@ class BatchScreen extends StatelessWidget {
                         side: BorderSide(
                           color: state.isBatchSelectMode
                               ? AppColors.primaryStart.withValues(alpha: 0.5)
-                              : AppColors.border,
+                              : AppPalette.of(context).border,
                         ),
                       ),
                     ),
@@ -568,16 +568,16 @@ class BatchScreen extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
             decoration: BoxDecoration(
-              color: AppColors.cardSurface,
+              color: AppPalette.of(context).cardSurface,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.border),
+              border: Border.all(color: AppPalette.of(context).border),
             ),
-            child: const Column(
+            child: Column(
               children: [
                 Icon(
                   Icons.playlist_add_rounded,
                   size: 46,
-                  color: AppColors.textMuted,
+                  color: AppPalette.of(context).textMuted,
                 ),
                 SizedBox(height: 10),
                 Text(
@@ -585,7 +585,7 @@ class BatchScreen extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
                 SizedBox(height: 4),
@@ -594,7 +594,7 @@ class BatchScreen extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
               ],
@@ -663,17 +663,17 @@ class _ControlSwitchRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
                 Text(
                   subtitle,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
               ],
@@ -722,7 +722,7 @@ class _BatchQueueCard extends StatelessWidget {
     return Material(
       color: isFailed
           ? AppColors.danger.withValues(alpha: 0.08)
-          : AppColors.cardSurface,
+          : AppPalette.of(context).cardSurface,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -734,7 +734,7 @@ class _BatchQueueCard extends StatelessWidget {
             border: Border.all(
               color: isFailed
                   ? AppColors.danger
-                  : (isSelected ? AppColors.primaryStart : AppColors.border),
+                  : (isSelected ? AppColors.primaryStart : AppPalette.of(context).border),
               width: isFailed ? 1.8 : (isSelected ? 1.5 : 1),
             ),
           ),
@@ -767,10 +767,10 @@ class _BatchQueueCard extends StatelessWidget {
                         )
                       else
                         Container(
-                          color: AppColors.background,
-                          child: const Icon(
+                          color: AppPalette.of(context).background,
+                          child: Icon(
                             Icons.movie_outlined,
-                            color: AppColors.textMuted,
+                            color: AppPalette.of(context).textMuted,
                           ),
                         ),
                       Positioned(
@@ -810,10 +810,10 @@ class _BatchQueueCard extends StatelessWidget {
                       project.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        color: AppPalette.of(context).textPrimary,
                       ),
                     ),
                     const SizedBox(height: 5),
@@ -851,9 +851,9 @@ class _BatchQueueCard extends StatelessWidget {
                         ),
                         Text(
                           project.codecBadge,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: AppColors.textSecondary,
+                            color: AppPalette.of(context).textSecondary,
                           ),
                         ),
                       ],
@@ -879,7 +879,7 @@ class _BatchQueueCard extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: item.progress,
                           minHeight: 4,
-                          backgroundColor: AppColors.border,
+                          backgroundColor: AppPalette.of(context).border,
                           valueColor: AlwaysStoppedAnimation<Color>(color),
                         ),
                       ),
@@ -1045,7 +1045,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
       showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.cardSurface,
+          backgroundColor: AppPalette.of(context).cardSurface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
             side: BorderSide(color: AppColors.danger.withValues(alpha: 0.5)),
@@ -1097,13 +1097,13 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                 width: 42,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: AppColors.border,
+                  color: AppPalette.of(context).border,
                   borderRadius: BorderRadius.circular(99),
                 ),
               ),
             ),
             const SizedBox(height: 16),
-            const Row(
+            Row(
               children: [
                 Icon(Icons.merge_type_rounded, color: Color(0xFFA78BFA)),
                 SizedBox(width: 8),
@@ -1113,7 +1113,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                     style: TextStyle(
                       fontSize: 16.5,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
+                      color: AppPalette.of(context).textPrimary,
                     ),
                   ),
                 ),
@@ -1122,10 +1122,10 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
             const SizedBox(height: 4),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
                     'បង្ហាញតែវីដេអូដែលបានបកប្រែ និង Export រួចរាល់ 100% ប៉ុណ្ណោះ',
-                    style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                    style: TextStyle(fontSize: 12.5, color: AppPalette.of(context).textSecondary),
                   ),
                 ),
                 if (_isProbingRealSizes)
@@ -1139,12 +1139,12 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
             const SizedBox(height: 14),
 
             // Merge Resolution Selector (with real detected width×height & total MB!)
-            const Text(
+            Text(
               'ទំហំវីដេអូពេលបញ្ចូល (Merge Resolution)',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: AppColors.textSecondary,
+                color: AppPalette.of(context).textSecondary,
               ),
             ),
             const SizedBox(height: 8),
@@ -1169,12 +1169,12 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                     decoration: BoxDecoration(
                       color: selected
                           ? AppColors.primaryStart.withValues(alpha: 0.14)
-                          : AppColors.background,
+                          : AppPalette.of(context).background,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: selected
                             ? AppColors.primaryStart
-                            : AppColors.border,
+                            : AppPalette.of(context).border,
                         width: selected ? 1.5 : 1,
                       ),
                     ),
@@ -1187,7 +1187,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                           size: 19,
                           color: selected
                               ? const Color(0xFFA78BFA)
-                              : AppColors.textMuted,
+                              : AppPalette.of(context).textMuted,
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -1196,17 +1196,17 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                             children: [
                               Text(
                                 titleText,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
-                                  color: AppColors.textPrimary,
+                                  color: AppPalette.of(context).textPrimary,
                                 ),
                               ),
                               Text(
                                 mode.subtitle,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11,
-                                  color: AppColors.textSecondary,
+                                  color: AppPalette.of(context).textSecondary,
                                 ),
                               ),
                             ],
@@ -1226,16 +1226,16 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: AppColors.background,
+                  color: AppPalette.of(context).background,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.border),
+                  border: Border.all(color: AppPalette.of(context).border),
                 ),
-                child: const Column(
+                child: Column(
                   children: [
                     Icon(
                       Icons.check_circle_outline_rounded,
                       size: 38,
-                      color: AppColors.textMuted,
+                      color: AppPalette.of(context).textMuted,
                     ),
                     SizedBox(height: 8),
                     Text(
@@ -1243,7 +1243,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        color: AppPalette.of(context).textPrimary,
                       ),
                     ),
                     SizedBox(height: 4),
@@ -1252,7 +1252,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: AppColors.textSecondary,
+                        color: AppPalette.of(context).textSecondary,
                       ),
                     ),
                   ],
@@ -1302,12 +1302,12 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                           vertical: 10,
                         ),
                         decoration: BoxDecoration(
-                          color: AppColors.background,
+                          color: AppPalette.of(context).background,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: checked
                                 ? AppColors.success
-                                : AppColors.border,
+                                : AppPalette.of(context).border,
                           ),
                         ),
                         child: Row(
@@ -1371,7 +1371,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                   child: LinearProgressIndicator(
                     value: state.mergeProgress.clamp(0.03, 1.0),
                     minHeight: 5,
-                    backgroundColor: AppColors.border,
+                    backgroundColor: AppPalette.of(context).border,
                     valueColor: const AlwaysStoppedAnimation<Color>(
                       AppColors.primaryStart,
                     ),

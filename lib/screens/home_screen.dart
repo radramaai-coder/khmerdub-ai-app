@@ -43,10 +43,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.cardSurface,
+        backgroundColor: AppPalette.of(context).cardSurface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: AppColors.border),
+          side: BorderSide(color: AppPalette.of(context).border),
         ),
         title: const Text('សម្អាតគម្រោងថ្មីៗទាំងអស់?'),
         content: const Text(
@@ -188,12 +188,12 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Row(
               children: [
-                const Text(
+                Text(
                   'គម្រោងថ្មីៗ (Recent Projects)',
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -203,16 +203,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.cardSurface,
+                    color: AppPalette.of(context).cardSurface,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: AppPalette.of(context).border),
                   ),
                   child: Text(
                     '${projects.length}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.textSecondary,
+                      color: AppPalette.of(context).textSecondary,
                     ),
                   ),
                 ),
@@ -255,16 +255,16 @@ class _HomeScreenState extends State<HomeScreen> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 42, horizontal: 20),
             decoration: BoxDecoration(
-              color: AppColors.cardSurface,
+              color: AppPalette.of(context).cardSurface,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.border),
+              border: Border.all(color: AppPalette.of(context).border),
             ),
-            child: const Column(
+            child: Column(
               children: [
                 Icon(
                   Icons.video_library_outlined,
                   size: 46,
-                  color: AppColors.textMuted,
+                  color: AppPalette.of(context).textMuted,
                 ),
                 SizedBox(height: 12),
                 Text(
@@ -272,7 +272,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
                 SizedBox(height: 4),
@@ -281,7 +281,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
               ],
@@ -323,7 +323,7 @@ class _RecentProjectCard extends StatelessWidget {
         : (isFailed ? AppColors.danger : AppColors.warning);
 
     return Material(
-      color: AppColors.cardSurface,
+      color: AppPalette.of(context).cardSurface,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
@@ -332,7 +332,7 @@ class _RecentProjectCard extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(color: AppPalette.of(context).border),
           ),
           child: Row(
             children: [
@@ -353,10 +353,10 @@ class _RecentProjectCard extends StatelessWidget {
                         )
                       else
                         Container(
-                          color: AppColors.background,
-                          child: const Icon(
+                          color: AppPalette.of(context).background,
+                          child: Icon(
                             Icons.play_circle_outline_rounded,
-                            color: AppColors.textMuted,
+                            color: AppPalette.of(context).textMuted,
                             size: 28,
                           ),
                         ),
@@ -396,10 +396,10 @@ class _RecentProjectCard extends StatelessWidget {
                       project.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        color: AppPalette.of(context).textPrimary,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -416,12 +416,12 @@ class _RecentProjectCard extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: project.isHevc
                                 ? AppColors.primaryStart.withValues(alpha: 0.18)
-                                : AppColors.background,
+                                : AppPalette.of(context).background,
                             borderRadius: BorderRadius.circular(7),
                             border: Border.all(
                               color: project.isHevc
                                   ? AppColors.primaryStart.withValues(alpha: 0.5)
-                                  : AppColors.border,
+                                  : AppPalette.of(context).border,
                             ),
                           ),
                           child: Text(
@@ -431,7 +431,7 @@ class _RecentProjectCard extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                               color: project.isHevc
                                   ? const Color(0xFFC4B5FD)
-                                  : AppColors.textSecondary,
+                                  : AppPalette.of(context).textSecondary,
                             ),
                           ),
                         ),

@@ -163,53 +163,46 @@ class _TopBrandHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 5),
-          // Offline AI Ready Status Pill
-          Flexible(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.success.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: AppColors.success.withValues(alpha: 0.35),
-                ),
+          // Offline AI Ready Status Pill (compact so it never cuts off awkwardly)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.success.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: AppColors.success.withValues(alpha: 0.35),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 5.5,
-                    height: 5.5,
-                    decoration: BoxDecoration(
-                      color: isReady ? AppColors.success : AppColors.warning,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: (isReady
-                                  ? AppColors.success
-                                  : AppColors.warning)
-                              .withValues(alpha: 0.65),
-                          blurRadius: 5,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      statusLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.success,
-                        height: 1.2,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 5.5,
+                  height: 5.5,
+                  decoration: BoxDecoration(
+                    color: isReady ? AppColors.success : AppColors.warning,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: (isReady ? AppColors.success : AppColors.warning)
+                            .withValues(alpha: 0.65),
+                        blurRadius: 5,
                       ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  statusLabel,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 9.2,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.success,
+                    height: 1.2,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

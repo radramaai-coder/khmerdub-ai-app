@@ -59,6 +59,137 @@ class KhmerVoiceOption {
   });
 }
 
+class VideoOverlaySettings {
+  final bool showSubtitles;
+  final double subtitleFontSize;
+  final int subtitleColorHex;
+  final double subtitleBgOpacity;
+  final double videoBrightness; // -0.35 to 0.35
+  final double videoContrast; // 0.6 to 1.6
+  final double videoSaturation; // 0.0 to 2.0
+  final bool blurBarEnabled;
+  final double blurBarY; // 0.0 to 0.90 (fraction from top)
+  final double blurBarHeight; // 0.05 to 0.28 (fraction of height)
+  final double blurBarStrength; // 4.0 to 22.0
+
+  const VideoOverlaySettings({
+    this.showSubtitles = true,
+    this.subtitleFontSize = 12.0,
+    this.subtitleColorHex = 0xFFFFFFFF,
+    this.subtitleBgOpacity = 0.72,
+    this.videoBrightness = 0.0,
+    this.videoContrast = 1.0,
+    this.videoSaturation = 1.0,
+    this.blurBarEnabled = false,
+    this.blurBarY = 0.78,
+    this.blurBarHeight = 0.13,
+    this.blurBarStrength = 12.0,
+  });
+
+  bool get hasColorAdjustments =>
+      videoBrightness.abs() > 0.01 ||
+      (videoContrast - 1.0).abs() > 0.01 ||
+      (videoSaturation - 1.0).abs() > 0.01;
+
+  /// Builds a 4x5 color matrix for live Flutter `ColorFiltered` video preview.
+  List<double> buildColorMatrix() {
+    final b = videoBrightness * 255.0;
+    final c = videoContrast;
+    final t = (1.0 - c) * 128.0 + b;
+    final s = videoSaturation;
+    const lumR = 0.2126;
+    const lumG = 0.7152;
+    const lumB = 0.0722;
+    final sr = (1.0 - s) * lumR;
+    final sg = (1.0 - s) * lumG;
+    final sb = (1.0 - s) * lumB;
+
+    return <double>[
+      c * (sr + s), c * sg, c * sb, 0, t,
+      c * sr, c * (sg + s), c * sb, 0, t,
+      c * sr, c * sg, c * (sb + s), 0, t,
+      0, 0, 0, 1, 0,
+    ];
+  }
+
+  VideoOverlaySettings copyWith({
+    bool? showSubtitles,
+    double? subtitleFontSize,
+    int? subtitleColorHex,
+    double? subtitleBgOpacity,
+    double? videoBrightness,
+    double? videoContrast,
+    double? videoSaturation,
+    bool? blurBarEnabled,
+    double? blurBarY,
+    double? blurBarHeight,
+    double? blurBarStrength,
+  }) {
+    return VideoOverlaySettings(
+      showSubtitles: showSubtitles ?? this.showSubtitles,
+      subtitleFontSize:
+          (subtitleFontSize ?? this.subtitleFontSize).clamp(9.0, 22.0),
+      subtitleColorHex: subtitleColorHex ?? this.subtitleColorHex,
+      subtitleBgOpacity:
+          (subtitleBgOpacity ?? this.subtitleBgOpacity).clamp(0.0, 1.0),
+      videoBrightness:
+          (videoBrightness ?? this.videoBrightness).clamp(-0.35, 0.35),
+      videoContrast: (videoContrast ?? this.videoContrast).clamp(0.6, 1.6),
+      videoSaturation:
+          (videoSaturation ?? this.videoSaturation).clamp(0.0, 2.0),
+      blurBarEnabled: blurBarEnabled ?? this.blurBarEnabled,
+      blurBarY: (blurBarY ?? this.blurBarY).clamp(0.0, 0.90),
+      blurBarHeight: (blurBarHeight ?? this.blurBarHeight).clamp(0.05, 0.28),
+      blurBarStrength:
+          (blurBarStrength ?? this.blurBarStrength).clamp(4.0, 22.0),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'showSubtitles': showSubtitles,
+        'subtitleFontSize': subtitleFontSize,
+        'subtitleColorHex': subtitleColorHex,
+        'subtitleBgOpacity': subtitleBgOpacity,
+        'videoBrightness': videoBrightness,
+        'videoContrast': videoContrast,
+        'videoSaturation': videoSaturation,
+        'blurBarEnabled': blurBarEnabled,
+        'blurBarY': blurBarY,
+        'blurBarHeight': blurBarHeight,
+        'blurBarStrength': blurBarStrength,
+      };
+
+  factory VideoOverlaySettings.fromJson(Map<String, dynamic> json) {
+    return VideoOverlaySettings(
+      showSubtitles: json['showSubtitles'] as bool? ?? true,
+      subtitleFontSize:
+          ((json['subtitleFontSize'] as num?)?.toDouble() ?? 12.0)
+              .clamp(9.0, 22.0),
+      subtitleColorHex: (json['subtitleColorHex'] as num?)?.toInt() ?? 0xFFFFFFFF,
+      subtitleBgOpacity:
+          ((json['subtitleBgOpacity'] as num?)?.toDouble() ?? 0.72)
+              .clamp(0.0, 1.0),
+      videoBrightness:
+          ((json['videoBrightness'] as num?)?.toDouble() ?? 0.0)
+              .clamp(-0.35, 0.35),
+      videoContrast:
+          ((json['videoContrast'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.6),
+      videoSaturation:
+          ((json['videoSaturation'] as num?)?.toDouble() ?? 1.0)
+              .clamp(0.0, 2.0),
+      blurBarEnabled: json['blurBarEnabled'] as bool? ?? false,
+      blurBarY:
+          ((json['blurBarY'] as num?)?.toDouble() ?? 0.78).clamp(0.0, 0.90),
+      blurBarHeight:
+          ((json['blurBarHeight'] as num?)?.toDouble() ?? 0.13)
+              .clamp(0.05, 0.28),
+      blurBarStrength:
+          ((json['blurBarStrength'] as num?)?.toDouble() ?? 12.0)
+              .clamp(4.0, 22.0),
+    );
+  }
+}
+
 class AppSettings {
   static const String geminiModel = 'gemini-3.1-flash-lite';
 
@@ -102,6 +233,7 @@ class AppSettings {
   final double backgroundAudioVolume;
   final VocalRemoverEngine vocalRemoverEngine;
   final bool isDarkMode;
+  final VideoOverlaySettings videoOverlay;
 
   const AppSettings({
     this.transcribeEngine = TranscribeEngine.sherpaOnnx,
@@ -118,6 +250,7 @@ class AppSettings {
     this.backgroundAudioVolume = 0.32,
     this.vocalRemoverEngine = VocalRemoverEngine.aiOnnx,
     this.isDarkMode = true,
+    this.videoOverlay = const VideoOverlaySettings(),
   });
 
   AppSettings copyWith({
@@ -135,6 +268,7 @@ class AppSettings {
     double? backgroundAudioVolume,
     VocalRemoverEngine? vocalRemoverEngine,
     bool? isDarkMode,
+    VideoOverlaySettings? videoOverlay,
   }) {
     return AppSettings(
       transcribeEngine: transcribeEngine ?? this.transcribeEngine,
@@ -155,6 +289,7 @@ class AppSettings {
           (backgroundAudioVolume ?? this.backgroundAudioVolume).clamp(0.0, 1.0),
       vocalRemoverEngine: vocalRemoverEngine ?? this.vocalRemoverEngine,
       isDarkMode: isDarkMode ?? this.isDarkMode,
+      videoOverlay: videoOverlay ?? this.videoOverlay,
     );
   }
 
@@ -173,6 +308,7 @@ class AppSettings {
         'backgroundAudioVolume': backgroundAudioVolume,
         'vocalRemoverEngine': vocalRemoverEngine.name,
         'isDarkMode': isDarkMode,
+        'videoOverlay': videoOverlay.toJson(),
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -192,6 +328,7 @@ class AppSettings {
       orElse: () => ExportFormat.original,
     );
     final rawKeys = json['geminiKeys'] as List<dynamic>? ?? const [];
+    final rawOverlay = json['videoOverlay'];
     return AppSettings(
       transcribeEngine: engine,
       geminiKeys: rawKeys
@@ -216,6 +353,9 @@ class AppSettings {
               .clamp(0.0, 1.0),
       vocalRemoverEngine: vocalEngine,
       isDarkMode: json['isDarkMode'] as bool? ?? true,
+      videoOverlay: rawOverlay is Map
+          ? VideoOverlaySettings.fromJson(Map<String, dynamic>.from(rawOverlay))
+          : const VideoOverlaySettings(),
     );
   }
 }

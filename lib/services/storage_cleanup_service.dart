@@ -59,8 +59,11 @@ class StorageCleanupService {
     for (final proj in activeProjects) {
       addPath(proj.videoPath);
       addPath(proj.thumbnailPath);
+      addPath(proj.previewVideoPath);
       addPath(proj.exportedVideoPath);
       addPath(proj.exportedSrtPath);
+      addPath(proj.checkpoint.extractedWavPath);
+      addPath(proj.checkpoint.noVocalsWavPath);
       for (final seg in proj.segments) {
         addPath(seg.ttsAudioPath);
       }
@@ -68,8 +71,9 @@ class StorageCleanupService {
     return protected;
   }
 
-  /// Calculates live storage sizes for safe-to-delete temporary/orphaned files
-  /// vs protected saved app data (active projects, exports, local AI models).
+  /// Calculates live storage sizes for safe-to-delete orphaned temporary files
+  /// vs protected saved app data (active projects, batch items, TTS/WAV used by
+  /// active projects, exports, and local AI models).
   Future<StorageUsageReport> inspectStorage(
     List<VideoProject> activeProjects, {
     Directory? tempDirOverride,
@@ -83,32 +87,17 @@ class StorageCleanupService {
     int tempFiles = 0;
     int savedBytes = 0;
 
-    // 1. Temporary/cache directory: WAV cache, TTS cache, dub chunks, concat files,
-    //    orphaned file_picker video copies, and leftover .part downloads.
+    // 1. Temporary/cache directory: ONLY unreferenced orphaned files from videos
+    //    the user already manually deleted are counted as temporary/cleanable.
+    //    Every file referenced by an active project or batch item is ALWAYS protected.
     if (await tempDir.exists()) {
       await for (final entity in tempDir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
         final size = await _safeLength(entity);
         final normPath = p.normalize(entity.path);
-        final rel = p.relative(normPath, from: tempDir.path);
-        final inFilePicker = rel == 'file_picker' ||
-            rel.startsWith('file_picker${p.separator}');
 
-        if (inFilePicker && protected.contains(normPath)) {
+        if (protected.contains(normPath)) {
           savedBytes += size;
-        } else if (protected.contains(normPath)) {
-          // Active project still referencing a cached TTS audio clip: still cleanable
-          // if inside khmerdub_tts_cache or wav cache? Keep non-referenced cleanable,
-          // and mark TTS/WAV caches as temporary (always regenerable!).
-          final isRegenerableCache =
-              rel.startsWith('khmerdub_tts_cache${p.separator}') ||
-              rel.startsWith('khmerdub_wav_cache${p.separator}');
-          if (isRegenerableCache) {
-            tempBytes += size;
-            tempFiles++;
-          } else {
-            savedBytes += size;
-          }
         } else {
           tempBytes += size;
           tempFiles++;
@@ -117,8 +106,8 @@ class StorageCleanupService {
     }
 
     // 2. Documents directory:
-    //    - models/: ALWAYS protected saved app data (Sherpa-ONNX / Silero VAD / Gender AI)
-    //    - exports/ & thumbnails/: protected if referenced by an active project,
+    //    - models/: ALWAYS protected saved app data (Sherpa-ONNX / Silero VAD / Gender AI / Vocal Remover)
+    //    - exports/ & thumbnails/: protected if referenced by ANY active project/batch item,
     //      otherwise invisible orphaned junk from deleted projects -> temporary!
     if (await docsDir.exists()) {
       await for (final entity in docsDir.list(recursive: true, followLinks: false)) {
@@ -130,7 +119,10 @@ class StorageCleanupService {
         final isPartFile = normPath.endsWith('.part');
         final isOrphanableSubdir =
             rel.startsWith('exports${p.separator}') ||
-            rel.startsWith('thumbnails${p.separator}');
+            rel.startsWith('thumbnails${p.separator}') ||
+            rel.startsWith('khmerdub_preview${p.separator}') ||
+            rel.startsWith('khmerdub_wav_cache${p.separator}') ||
+            rel.startsWith('khmerdub_tts_cache${p.separator}');
 
         if (isPartFile) {
           tempBytes += size;
@@ -151,8 +143,9 @@ class StorageCleanupService {
     );
   }
 
-  /// Safely deletes all temporary & orphaned files while preserving active
-  /// projects, installed AI models, and videos already saved to the Gallery.
+  /// Safely deletes ONLY orphaned unused temporary files from already-deleted
+  /// videos. Active projects, batch queue videos, their cached WAV/TTS/preview
+  /// clips, installed AI models, and Gallery videos are NEVER deleted.
   Future<StorageCleanupResult> cleanTemporaryFiles(
     List<VideoProject> activeProjects, {
     Directory? tempDirOverride,
@@ -174,29 +167,19 @@ class StorageCleanupService {
       } catch (_) {}
     }
 
-    // 1. Clean temporary/cache directory safely
+    // 1. Clean ONLY unreferenced orphaned files in temporary/cache directory
     if (await tempDir.exists()) {
       await for (final entity in tempDir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
         final normPath = p.normalize(entity.path);
-        final rel = p.relative(normPath, from: tempDir.path);
-        final inFilePicker = rel == 'file_picker' ||
-            rel.startsWith('file_picker${p.separator}');
-        final isRegenerableCache =
-            rel.startsWith('khmerdub_tts_cache${p.separator}') ||
-            rel.startsWith('khmerdub_wav_cache${p.separator}');
-
-        if (inFilePicker && protected.contains(normPath)) {
-          continue; // Never delete a video actively open in a project!
-        }
-        if (protected.contains(normPath) && !isRegenerableCache) {
-          continue;
+        if (protected.contains(normPath)) {
+          continue; // Strictly preserve ALL files used by active projects/batch items!
         }
         await tryDeleteFile(entity);
       }
     }
 
-    // 2. Clean orphaned internal exports, orphaned thumbnails, and .part files
+    // 2. Clean ONLY orphaned exports, thumbnails, caches (from manually deleted videos) and .part files
     if (await docsDir.exists()) {
       await for (final entity in docsDir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
@@ -206,7 +189,10 @@ class StorageCleanupService {
         final isPartFile = normPath.endsWith('.part');
         final isOrphanableSubdir =
             rel.startsWith('exports${p.separator}') ||
-            rel.startsWith('thumbnails${p.separator}');
+            rel.startsWith('thumbnails${p.separator}') ||
+            rel.startsWith('khmerdub_preview${p.separator}') ||
+            rel.startsWith('khmerdub_wav_cache${p.separator}') ||
+            rel.startsWith('khmerdub_tts_cache${p.separator}');
 
         if (isPartFile || (isOrphanableSubdir && !protected.contains(normPath))) {
           await tryDeleteFile(entity);

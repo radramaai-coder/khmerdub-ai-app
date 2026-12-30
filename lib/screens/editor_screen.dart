@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 
+import '../models/app_settings.dart';
 import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
@@ -577,7 +579,7 @@ class _EditorScreenState extends State<EditorScreen>
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.cardSurface,
+        backgroundColor: AppPalette.of(context).cardSurface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: AppColors.danger.withValues(alpha: 0.5)),
@@ -619,11 +621,354 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
+  void _openVideoStudioSheet(BuildContext context, AppState appState) {
+    const colorOptions = <int>[
+      0xFFFFFFFF, // White
+      0xFFFDE047, // Warm Yellow
+      0xFF67E8F9, // Cyan
+      0xFF86EFAC, // Mint Green
+      0xFFF9A8D4, // Pink
+      0xFF0F172A, // Dark
+    ];
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppPalette.of(context).cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final state = ctx.watch<AppState>();
+            final overlay = state.settings.videoOverlay;
+            final palette = AppPalette.of(ctx);
+
+            void update(VideoOverlaySettings next) {
+              state.updateVideoOverlay(next);
+              setSheetState(() {});
+            }
+
+            Widget sliderRow({
+              required String label,
+              required String valueText,
+              required double value,
+              required double min,
+              required double max,
+              required ValueChanged<double> onChanged,
+            }) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                      Text(
+                        valueText,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(ctx).copyWith(
+                      trackHeight: 3,
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    ),
+                    child: Slider(
+                      value: value.clamp(min, max),
+                      min: min,
+                      max: max,
+                      onChanged: onChanged,
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  10,
+                  16,
+                  16 + MediaQuery.of(ctx).viewInsets.bottom,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: palette.border,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.tune_rounded,
+                            color: AppColors.primaryStart,
+                            size: 19,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'កែពណ៌វីដេអូ, Subtitles & របាព្រិលៗ',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              state.resetVideoOverlay();
+                              setSheetState(() {});
+                            },
+                            child: const Text(
+                              'Reset',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 14),
+
+                      // 1. Subtitles Toggle & Style
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'បង្ហាញអក្សររត់ (Subtitles)',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  'បិទ ឬបើកអក្សររត់ខ្មែរនៅលើវីដេអូ',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: overlay.showSubtitles,
+                            onChanged: (v) =>
+                                update(overlay.copyWith(showSubtitles: v)),
+                          ),
+                        ],
+                      ),
+                      if (overlay.showSubtitles) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: colorOptions.map((hex) {
+                            final selected = overlay.subtitleColorHex == hex;
+                            return InkWell(
+                              onTap: () => update(
+                                overlay.copyWith(subtitleColorHex: hex),
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                decoration: BoxDecoration(
+                                  color: Color(hex),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: selected
+                                        ? AppColors.primaryStart
+                                        : palette.border,
+                                    width: selected ? 2.5 : 1,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 8),
+                        sliderRow(
+                          label: 'ទំហំអក្សរ Subtitle',
+                          valueText: '${overlay.subtitleFontSize.round()} px',
+                          value: overlay.subtitleFontSize,
+                          min: 9,
+                          max: 22,
+                          onChanged: (v) =>
+                              update(overlay.copyWith(subtitleFontSize: v)),
+                        ),
+                        sliderRow(
+                          label: 'ផ្ទៃខ្មៅក្រោមអក្សរ',
+                          valueText:
+                              '${(overlay.subtitleBgOpacity * 100).round()}%',
+                          value: overlay.subtitleBgOpacity,
+                          min: 0.0,
+                          max: 1.0,
+                          onChanged: (v) =>
+                              update(overlay.copyWith(subtitleBgOpacity: v)),
+                        ),
+                      ],
+                      const Divider(height: 16),
+
+                      // 2. Blur Bar for covering original video subtitles
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'របាព្រិលៗបាំងអក្សរដើម (Blur Bar)',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  'ដាក់របាព្រិលបាំងអក្សរចិន/ដើមនៅលើវីដេអូ',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: overlay.blurBarEnabled,
+                            onChanged: (v) =>
+                                update(overlay.copyWith(blurBarEnabled: v)),
+                          ),
+                        ],
+                      ),
+                      if (overlay.blurBarEnabled) ...[
+                        sliderRow(
+                          label: 'ទីតាំង (លើ ↔ ក្រោម)',
+                          valueText: '${(overlay.blurBarY * 100).round()}%',
+                          value: overlay.blurBarY,
+                          min: 0.0,
+                          max: 0.90,
+                          onChanged: (v) =>
+                              update(overlay.copyWith(blurBarY: v)),
+                        ),
+                        sliderRow(
+                          label: 'កម្ពស់របាព្រិល',
+                          valueText:
+                              '${(overlay.blurBarHeight * 100).round()}%',
+                          value: overlay.blurBarHeight,
+                          min: 0.05,
+                          max: 0.28,
+                          onChanged: (v) =>
+                              update(overlay.copyWith(blurBarHeight: v)),
+                        ),
+                        sliderRow(
+                          label: 'កម្រិតព្រិល (Blur)',
+                          valueText: overlay.blurBarStrength.round().toString(),
+                          value: overlay.blurBarStrength,
+                          min: 4.0,
+                          max: 22.0,
+                          onChanged: (v) =>
+                              update(overlay.copyWith(blurBarStrength: v)),
+                        ),
+                      ],
+                      const Divider(height: 16),
+
+                      // 3. Video Color Grading
+                      Text(
+                        'សារ៉េពណ៌វីដេអូ (Video Color)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      sliderRow(
+                        label: 'ពន្លឺ (Brightness)',
+                        valueText:
+                            '${(overlay.videoBrightness * 100).round()}%',
+                        value: overlay.videoBrightness,
+                        min: -0.35,
+                        max: 0.35,
+                        onChanged: (v) =>
+                            update(overlay.copyWith(videoBrightness: v)),
+                      ),
+                      sliderRow(
+                        label: 'កម្រិតពណ៌ច្បាស់ (Contrast)',
+                        valueText: '${(overlay.videoContrast * 100).round()}%',
+                        value: overlay.videoContrast,
+                        min: 0.6,
+                        max: 1.6,
+                        onChanged: (v) =>
+                            update(overlay.copyWith(videoContrast: v)),
+                      ),
+                      sliderRow(
+                        label: 'កម្រិតពណ៌ស្រស់ (Saturation)',
+                        valueText:
+                            '${(overlay.videoSaturation * 100).round()}%',
+                        value: overlay.videoSaturation,
+                        min: 0.0,
+                        max: 2.0,
+                        onChanged: (v) =>
+                            update(overlay.copyWith(videoSaturation: v)),
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.primaryStart,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('រួចរាល់ (Apply)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _openExportModal(VideoProject project) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.cardSurface,
+      backgroundColor: AppPalette.of(context).cardSurface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -639,18 +984,18 @@ class _EditorScreenState extends State<EditorScreen>
                   width: 42,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: AppColors.border,
+                    color: AppPalette.of(context).border,
                     borderRadius: BorderRadius.circular(99),
                   ),
                 ),
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 'នាំចេញវីដេអូ (Export Video)',
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+                  color: AppPalette.of(context).textPrimary,
                 ),
               ),
               const SizedBox(height: 4),
@@ -662,7 +1007,7 @@ class _EditorScreenState extends State<EditorScreen>
                   fontSize: 12.5,
                   color: project.isHevc
                       ? const Color(0xFFC4B5FD)
-                      : AppColors.textSecondary,
+                      : AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 14),
@@ -682,9 +1027,9 @@ class _EditorScreenState extends State<EditorScreen>
                       if (!mounted) return;
                       if (savedPath == null) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
+                          SnackBar(
                             content: Text('បានបោះបង់ការ Export វីដេអូ'),
-                            backgroundColor: AppColors.cardSurface,
+                            backgroundColor: AppPalette.of(context).cardSurface,
                             duration: Duration(seconds: 3),
                           ),
                         );
@@ -726,34 +1071,34 @@ class _EditorScreenState extends State<EditorScreen>
           child: Container(
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: AppColors.cardSurface,
+              color: AppPalette.of(context).cardSurface,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.border),
+              border: Border.all(color: AppPalette.of(context).border),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
+                Icon(
                   Icons.movie_filter_outlined,
                   size: 50,
-                  color: AppColors.textMuted,
+                  color: AppPalette.of(context).textMuted,
                 ),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   'មិនទាន់បានជ្រើសរើសវីដេអូទេ',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   'សូមនាំចូលវីដេអូពីផ្ទាំង «ទំព័រដើម» ដើម្បីចាប់ផ្តើមបកប្រែ និងកែសម្រួល SRT។',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -784,16 +1129,16 @@ class _EditorScreenState extends State<EditorScreen>
         // Top Action Bar: «← ត្រឡប់» & «Export Video»
         Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          decoration: const BoxDecoration(
-            color: AppColors.cardSurface,
-            border: Border(bottom: BorderSide(color: AppColors.border)),
+          decoration: BoxDecoration(
+            color: AppPalette.of(context).cardSurface,
+            border: Border(bottom: BorderSide(color: AppPalette.of(context).border)),
           ),
           child: Row(
             children: [
               TextButton.icon(
                 onPressed: () => state.setTab(0),
                 style: TextButton.styleFrom(
-                  foregroundColor: AppColors.textPrimary,
+                  foregroundColor: AppPalette.of(context).textPrimary,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 6,
@@ -811,14 +1156,47 @@ class _EditorScreenState extends State<EditorScreen>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              // Gear Studio Button (Video Color, Subtitles Toggle/Style, Blur Bar)
+              Tooltip(
+                message: 'កែពណ៌វីដេអូ, Subtitles & របាព្រិលៗ',
+                child: InkWell(
+                  onTap: () => _openVideoStudioSheet(context, state),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppPalette.of(context).cardSurfaceElevated,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (state.settings.videoOverlay.blurBarEnabled ||
+                                state.settings.videoOverlay.hasColorAdjustments ||
+                                !state.settings.videoOverlay.showSubtitles)
+                            ? AppColors.primaryStart
+                            : AppPalette.of(context).border,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.settings_outlined,
+                      size: 18,
+                      color: (state.settings.videoOverlay.blurBarEnabled ||
+                              state.settings.videoOverlay.hasColorAdjustments ||
+                              !state.settings.videoOverlay.showSubtitles)
+                          ? AppColors.primaryStart
+                          : AppPalette.of(context).textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               GradientButton(
                 height: 36,
                 borderRadius: 10,
@@ -930,9 +1308,9 @@ class _EditorScreenState extends State<EditorScreen>
                     Container(
                       padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
                       decoration: BoxDecoration(
-                        color: AppColors.cardSurface,
+                        color: AppPalette.of(context).cardSurface,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.border),
+                        border: Border.all(color: AppPalette.of(context).border),
                       ),
                       child: Column(
                         children: [
@@ -948,19 +1326,19 @@ class _EditorScreenState extends State<EditorScreen>
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text(
+                                    Text(
                                       'របៀបសំឡេងដើម (AI Vocal Remover)',
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w600,
-                                        color: AppColors.textPrimary,
+                                        color: AppPalette.of(context).textPrimary,
                                       ),
                                     ),
                                     Text(
                                       project.originalAudioMode.subtitle,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 10.5,
-                                        color: AppColors.textSecondary,
+                                        color: AppPalette.of(context).textSecondary,
                                       ),
                                     ),
                                   ],
@@ -1018,13 +1396,13 @@ class _EditorScreenState extends State<EditorScreen>
                                         color: project.originalAudioMode == mode
                                             ? AppColors.primaryStart
                                                 .withValues(alpha: 0.24)
-                                            : AppColors.background,
+                                            : AppPalette.of(context).background,
                                         borderRadius: BorderRadius.circular(9),
                                         border: Border.all(
                                           color:
                                               project.originalAudioMode == mode
                                                   ? AppColors.primaryStart
-                                                  : AppColors.border,
+                                                  : AppPalette.of(context).border,
                                           width:
                                               project.originalAudioMode == mode
                                                   ? 1.5
@@ -1045,7 +1423,7 @@ class _EditorScreenState extends State<EditorScreen>
                                           color:
                                               project.originalAudioMode == mode
                                                   ? const Color(0xFFE9D5FF)
-                                                  : AppColors.textSecondary,
+                                                  : AppPalette.of(context).textSecondary,
                                         ),
                                       ),
                                     ),
@@ -1056,7 +1434,7 @@ class _EditorScreenState extends State<EditorScreen>
                               ],
                             ],
                           ),
-                          const Divider(height: 12, color: AppColors.border),
+                          Divider(height: 12, color: AppPalette.of(context).border),
                           Row(
                             children: [
                               const Icon(
@@ -1065,12 +1443,12 @@ class _EditorScreenState extends State<EditorScreen>
                                 color: Color(0xFF34D399),
                               ),
                               const SizedBox(width: 6),
-                              const Text(
+                              Text(
                                 'សំឡេង Background',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
-                                  color: AppColors.textSecondary,
+                                  color: AppPalette.of(context).textSecondary,
                                 ),
                               ),
                               Expanded(
@@ -1108,9 +1486,9 @@ class _EditorScreenState extends State<EditorScreen>
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: AppColors.background,
+                                  color: AppPalette.of(context).background,
                                   borderRadius: BorderRadius.circular(7),
-                                  border: Border.all(color: AppColors.border),
+                                  border: Border.all(color: AppPalette.of(context).border),
                                 ),
                                 child: Text(
                                   '${(state.settings.backgroundAudioVolume * 100).round()}%',
@@ -1174,12 +1552,12 @@ class _EditorScreenState extends State<EditorScreen>
                         decoration: BoxDecoration(
                           color: _previewDubEnabled
                               ? AppColors.success.withValues(alpha: 0.12)
-                              : AppColors.cardSurface,
+                              : AppPalette.of(context).cardSurface,
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
                             color: _previewDubEnabled
                                 ? AppColors.success.withValues(alpha: 0.55)
-                                : AppColors.border,
+                                : AppPalette.of(context).border,
                           ),
                         ),
                         child: Row(
@@ -1189,7 +1567,7 @@ class _EditorScreenState extends State<EditorScreen>
                               size: 19,
                               color: _previewDubEnabled
                                   ? AppColors.success
-                                  : AppColors.textMuted,
+                                  : AppPalette.of(context).textMuted,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -1200,10 +1578,10 @@ class _EditorScreenState extends State<EditorScreen>
                                     _isPlayingBakedPreview && _previewDubEnabled
                                         ? 'Preview វីដេអូបញ្ចូលសំឡេងខ្មែរ ($dubbedCount/${project.segments.length})'
                                         : 'Preview សំឡេងខ្មែរមុន Export ($dubbedCount/${project.segments.length})',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
-                                      color: AppColors.textPrimary,
+                                      color: AppPalette.of(context).textPrimary,
                                     ),
                                   ),
                                   Text(
@@ -1214,9 +1592,9 @@ class _EditorScreenState extends State<EditorScreen>
                                                 ? 'ចាក់សំឡេង Edge TTS + បិទសំឡេងនិយាយដើម 100% ពេលចាក់វីដេអូ'
                                                 : 'ចាក់សំឡេង Edge TTS លាយជាមួយសំឡេងដើម 28%'))
                                         : 'កំពុងស្តាប់សំឡេងវីដេអូដើម (បើកវិញដើម្បី Preview)',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 10.5,
-                                      color: AppColors.textSecondary,
+                                      color: AppPalette.of(context).textSecondary,
                                     ),
                                   ),
                                 ],
@@ -1278,7 +1656,7 @@ class _EditorScreenState extends State<EditorScreen>
                           vertical: 8,
                         ),
                         decoration: BoxDecoration(
-                          color: AppColors.cardSurface,
+                          color: AppPalette.of(context).cardSurface,
                           borderRadius: BorderRadius.circular(11),
                           border: Border.all(
                             color: state.editorErrorMessage != null
@@ -1286,7 +1664,7 @@ class _EditorScreenState extends State<EditorScreen>
                                 : (isBusy
                                     ? AppColors.primaryStart
                                         .withValues(alpha: 0.5)
-                                    : AppColors.border),
+                                    : AppPalette.of(context).border),
                           ),
                         ),
                         child: Column(
@@ -1334,7 +1712,7 @@ class _EditorScreenState extends State<EditorScreen>
                                       fontWeight: FontWeight.w500,
                                       color: state.editorErrorMessage != null
                                           ? const Color(0xFFFCA5A5)
-                                          : AppColors.textPrimary,
+                                          : AppPalette.of(context).textPrimary,
                                     ),
                                   ),
                                 ),
@@ -1378,10 +1756,10 @@ class _EditorScreenState extends State<EditorScreen>
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(),
                                     onPressed: state.clearEditorError,
-                                    icon: const Icon(
+                                    icon: Icon(
                                       Icons.close_rounded,
                                       size: 16,
-                                      color: AppColors.textMuted,
+                                      color: AppPalette.of(context).textMuted,
                                     ),
                                   ),
                               ],
@@ -1432,7 +1810,7 @@ class _EditorScreenState extends State<EditorScreen>
                                 child: LinearProgressIndicator(
                                   value: state.editorProgress.clamp(0.03, 1.0),
                                   minHeight: 4,
-                                  backgroundColor: AppColors.border,
+                                  backgroundColor: AppPalette.of(context).border,
                                   valueColor:
                                       const AlwaysStoppedAnimation<Color>(
                                     AppColors.primaryStart,
@@ -1578,16 +1956,16 @@ class _EditorScreenState extends State<EditorScreen>
                     horizontal: 18,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.cardSurface,
+                    color: AppPalette.of(context).cardSurface,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: AppPalette.of(context).border),
                   ),
-                  child: const Column(
+                  child: Column(
                     children: [
                       Icon(
                         Icons.subtitles_outlined,
                         size: 38,
-                        color: AppColors.textMuted,
+                        color: AppPalette.of(context).textMuted,
                       ),
                       SizedBox(height: 8),
                       Text(
@@ -1595,7 +1973,7 @@ class _EditorScreenState extends State<EditorScreen>
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
+                          color: AppPalette.of(context).textPrimary,
                         ),
                       ),
                       SizedBox(height: 4),
@@ -1604,7 +1982,7 @@ class _EditorScreenState extends State<EditorScreen>
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12.5,
-                          color: AppColors.textSecondary,
+                          color: AppPalette.of(context).textSecondary,
                         ),
                       ),
                     ],
@@ -1749,9 +2127,9 @@ class _VideoPlayerCard extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.cardSurface,
+        color: AppPalette.of(context).cardSurface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: AppPalette.of(context).border),
       ),
       child: Column(
         children: [
@@ -1767,31 +2145,98 @@ class _VideoPlayerCard extends StatelessWidget {
                     alignment: Alignment.center,
                     children: [
                       if (initialized)
-                        Center(
-                          child: AspectRatio(
-                            aspectRatio: controller!.value.aspectRatio,
-                            child: VideoPlayer(controller!),
-                          ),
+                        Builder(
+                          builder: (context) {
+                            final overlay = context
+                                .watch<AppState>()
+                                .settings
+                                .videoOverlay;
+                            final playerWidget = Center(
+                              child: AspectRatio(
+                                aspectRatio: controller!.value.aspectRatio,
+                                child: VideoPlayer(controller!),
+                              ),
+                            );
+                            if (overlay.hasColorAdjustments) {
+                              return ColorFiltered(
+                                colorFilter: ColorFilter.matrix(
+                                  overlay.buildColorMatrix(),
+                                ),
+                                child: playerWidget,
+                              );
+                            }
+                            return playerWidget;
+                          },
                         )
                       else
                         Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(
+                            Icon(
                               Icons.videocam_rounded,
-                              color: AppColors.textMuted,
+                              color: AppPalette.of(context).textMuted,
                               size: 36,
                             ),
                             const SizedBox(height: 4),
                             Text(
                               project.codecBadge,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11.5,
-                                color: AppColors.textSecondary,
+                                color: AppPalette.of(context).textSecondary,
                               ),
                             ),
                           ],
                         ),
+                      // Frosted Blur Bar to cover original hardcoded subtitles
+                      Builder(
+                        builder: (context) {
+                          final overlay = context
+                              .watch<AppState>()
+                              .settings
+                              .videoOverlay;
+                          if (!overlay.blurBarEnabled) {
+                            return const SizedBox.shrink();
+                          }
+                          return Positioned.fill(
+                            child: IgnorePointer(
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final top =
+                                      constraints.maxHeight * overlay.blurBarY;
+                                  final barH = (constraints.maxHeight *
+                                          overlay.blurBarHeight)
+                                      .clamp(
+                                    10.0,
+                                    constraints.maxHeight - top,
+                                  );
+                                  return Stack(
+                                    children: [
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        top: top,
+                                        height: barH,
+                                        child: ClipRect(
+                                          child: BackdropFilter(
+                                            filter: ImageFilter.blur(
+                                              sigmaX: overlay.blurBarStrength,
+                                              sigmaY: overlay.blurBarStrength,
+                                            ),
+                                            child: Container(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.18),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       if (livePreviewBadge != null)
                         Positioned(
                           top: 8,
@@ -1835,6 +2280,13 @@ class _VideoPlayerCard extends StatelessWidget {
                       // NEVER appears before seg.startMs and hides immediately after seg.endMs.
                       Builder(
                         builder: (context) {
+                          final overlay = context
+                              .watch<AppState>()
+                              .settings
+                              .videoOverlay;
+                          if (!overlay.showSubtitles) {
+                            return const SizedBox.shrink();
+                          }
                           final spokenIdx = EditorScreen.findSpokenSegmentIndex(
                             project.segments,
                             displayMs,
@@ -1857,24 +2309,36 @@ class _VideoPlayerCard extends StatelessWidget {
                                     vertical: 4,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.72),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: AppColors.primaryStart
-                                          .withValues(alpha: 0.55),
-                                      width: 0.8,
+                                    color: Colors.black.withValues(
+                                      alpha: overlay.subtitleBgOpacity,
                                     ),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: overlay.subtitleBgOpacity > 0.05
+                                        ? Border.all(
+                                            color: AppColors.primaryStart
+                                                .withValues(alpha: 0.55),
+                                            width: 0.8,
+                                          )
+                                        : null,
                                   ),
                                   child: Text(
                                     caption,
                                     textAlign: TextAlign.center,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.white,
+                                    style: TextStyle(
+                                      fontSize: overlay.subtitleFontSize,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(overlay.subtitleColorHex),
                                       height: 1.3,
+                                      shadows: overlay.subtitleBgOpacity < 0.2
+                                          ? const [
+                                              Shadow(
+                                                color: Colors.black,
+                                                blurRadius: 6,
+                                              ),
+                                            ]
+                                          : null,
                                     ),
                                   ),
                                 ),
@@ -1943,9 +2407,9 @@ class _VideoPlayerCard extends StatelessWidget {
                 ),
                 Text(
                   _formatPos(Duration(milliseconds: clampedMs.round())),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
                 Expanded(
@@ -1966,9 +2430,9 @@ class _VideoPlayerCard extends StatelessWidget {
                 ),
                 Text(
                   _formatPos(duration),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
                 IconButton(
@@ -1979,7 +2443,7 @@ class _VideoPlayerCard extends StatelessWidget {
                     isMuted
                         ? Icons.volume_off_rounded
                         : Icons.volume_up_rounded,
-                    color: isMuted ? AppColors.danger : AppColors.textPrimary,
+                    color: isMuted ? AppColors.danger : AppPalette.of(context).textPrimary,
                     size: 20,
                   ),
                 ),
@@ -2194,7 +2658,7 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
         ? AppColors.danger
         : (widget.isActiveSynced
             ? AppColors.primaryStart // Glowing #7C3AED border for active SRT line
-            : (widget.isPlayingAudio ? AppColors.success : AppColors.border));
+            : (widget.isPlayingAudio ? AppColors.success : AppPalette.of(context).border));
 
     return GestureDetector(
       onTap: widget.onCardTap,
@@ -2206,7 +2670,7 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
               ? AppColors.danger.withValues(alpha: 0.08)
               : (widget.isActiveSynced
                   ? AppColors.primaryStart.withValues(alpha: 0.10)
-                  : AppColors.cardSurface),
+                  : AppPalette.of(context).cardSurface),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: borderColor,
@@ -2234,12 +2698,12 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                   decoration: BoxDecoration(
                     color: widget.isActiveSynced
                         ? AppColors.primaryStart.withValues(alpha: 0.25)
-                        : AppColors.background,
+                        : AppPalette.of(context).background,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: widget.isActiveSynced
                           ? AppColors.primaryStart
-                          : AppColors.border,
+                          : AppPalette.of(context).border,
                     ),
                   ),
                   child: Text(
@@ -2249,7 +2713,7 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                       fontWeight: FontWeight.w700,
                       color: widget.isActiveSynced
                           ? const Color(0xFFE9D5FF)
-                          : AppColors.textSecondary,
+                          : AppPalette.of(context).textSecondary,
                     ),
                   ),
                 ),
@@ -2300,7 +2764,7 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                       tooltip: 'បំបែកឃ្លា #${seg.index} ជា ២ ឃ្លាខ្លី',
                       color: const Color(0xFFC4B5FD),
                       style: IconButton.styleFrom(
-                        backgroundColor: AppColors.background,
+                        backgroundColor: AppPalette.of(context).background,
                       ),
                       onPressed: widget.onSplitTap,
                       icon: const Icon(Icons.content_cut_rounded, size: 16),
@@ -2397,10 +2861,10 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
               controller: _controller,
               maxLines: null,
               minLines: 1,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13.5,
                 height: 1.45,
-                color: AppColors.textPrimary,
+                color: AppPalette.of(context).textPrimary,
               ),
               decoration: const InputDecoration(
                 hintText: 'វាយ ឬកែអត្ថបទភាសាខ្មែរនៅទីនេះ...',
@@ -2414,16 +2878,16 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
 
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.speed_rounded,
                   size: 15,
-                  color: AppColors.textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
                 const SizedBox(width: 5),
-                const Text(
+                Text(
                   'ល្បឿន',
                   style:
-                      TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                      TextStyle(fontSize: 11.5, color: AppPalette.of(context).textSecondary),
                 ),
                 Expanded(
                   child: Slider(
@@ -2439,9 +2903,9 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                   alignment: Alignment.center,
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   decoration: BoxDecoration(
-                    color: AppColors.background,
+                    color: AppPalette.of(context).background,
                     borderRadius: BorderRadius.circular(7),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: AppPalette.of(context).border),
                   ),
                   child: Text(
                     '${seg.speed.toStringAsFixed(1)}x',
@@ -2489,7 +2953,7 @@ class _ExportOptionTile extends StatelessWidget {
     };
 
     return Material(
-      color: AppColors.background,
+      color: AppPalette.of(context).background,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: onTap,
@@ -2498,7 +2962,7 @@ class _ExportOptionTile extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(color: AppPalette.of(context).border),
           ),
           child: Row(
             children: [
@@ -2518,25 +2982,25 @@ class _ExportOptionTile extends StatelessWidget {
                   children: [
                     Text(
                       format.shortLabel,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
+                        color: AppPalette.of(context).textPrimary,
                       ),
                     ),
                     Text(
                       format.subtitle,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
-                        color: AppColors.textSecondary,
+                        color: AppPalette.of(context).textSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
-              const Icon(
+              Icon(
                 Icons.chevron_right_rounded,
-                color: AppColors.textMuted,
+                color: AppPalette.of(context).textMuted,
               ),
             ],
           ),

@@ -810,14 +810,47 @@ class GeminiService {
       );
     }
 
-    var workingKeys = List<GeminiApiKey>.from(keys);
+    // Auto-refresh any exhausted keys whose cooldown period has elapsed
+    final now = DateTime.now();
+    bool revivedAny = false;
+    var workingKeys = [
+      for (final k in keys)
+        if (k.isCooldownElapsed(now))
+          () {
+            revivedAny = true;
+            return k.copyWith(
+              status: ApiKeyStatus.active,
+              clearError: true,
+              clearExhaustedAt: true,
+            );
+          }()
+        else
+          k,
+    ];
+    // If every single key is exhausted (none active/inUse), auto-refresh all of them
+    // so Gemini never stays permanently stuck on Exhausted.
+    if (workingKeys.every((k) => k.status == ApiKeyStatus.exhausted)) {
+      revivedAny = true;
+      workingKeys = [
+        for (final k in workingKeys)
+          k.copyWith(
+            status: ApiKeyStatus.active,
+            clearError: true,
+            clearExhaustedAt: true,
+          ),
+      ];
+    }
+    if (revivedAny) {
+      onKeysUpdated(List<GeminiApiKey>.from(workingKeys));
+    }
+
     final attemptedIds = <String>{};
 
     while (true) {
       final candidateIdx = _selectNextKeyIndex(workingKeys, attemptedIds);
       if (candidateIdx == -1) {
         throw Exception(
-          'Gemini API Key ទាំងអស់បានអស់ Credit ឬមានបញ្ហា (429/403/5xx)។ សូមបន្ថែម Key ថ្មី ឬ Reset ស្ថានភាព Key ក្នុង «ការកំណត់»។',
+          'Gemini API Key ទាំងអស់បានអស់ Credit ឬមានបញ្ហា (429/403/5xx)។ សូមបន្ថែម Key ថ្មី ឬរង់ចាំបន្តិចដើម្បីឱ្យ Key រីហ្វ្រេសដោយស្វ័យប្រវត្តិ។',
         );
       }
 
@@ -832,6 +865,7 @@ class GeminiService {
               status: ApiKeyStatus.inUse,
               lastUsedAt: DateTime.now(),
               clearError: true,
+              clearExhaustedAt: true,
             )
           else if (workingKeys[i].status == ApiKeyStatus.inUse)
             workingKeys[i].copyWith(status: ApiKeyStatus.active)
@@ -882,6 +916,7 @@ class GeminiService {
           workingKeys[candidateIdx] = workingKeys[candidateIdx].copyWith(
             status: ApiKeyStatus.exhausted,
             lastError: 'HTTP ${response.statusCode}',
+            exhaustedAt: DateTime.now(),
           );
           onKeysUpdated(List<GeminiApiKey>.from(workingKeys));
 

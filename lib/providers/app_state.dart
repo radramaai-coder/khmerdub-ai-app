@@ -250,11 +250,45 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
     }
 
+    // Auto-refresh any exhausted Gemini keys whose cooldown elapsed (or stale inUse)
+    final now = DateTime.now();
+    bool keysChanged = false;
+    final refreshedKeys = [
+      for (final k in _settings.geminiKeys)
+        if (k.status == ApiKeyStatus.inUse || k.isCooldownElapsed(now))
+          () {
+            keysChanged = true;
+            return k.copyWith(
+              status: ApiKeyStatus.active,
+              clearError: true,
+              clearExhaustedAt: true,
+            );
+          }()
+        else
+          k,
+    ];
+    if (keysChanged) {
+      _settings = _settings.copyWith(geminiKeys: refreshedKeys);
+      unawaited(_persistSettings());
+    }
+
     _initialized = true;
     notifyListeners();
     unawaited(refreshLocalModelStatuses());
     unawaited(refreshTtsCacheSize());
     unawaited(refreshStorageUsage());
+  }
+
+  /// Updates subtitle/color/blur studio settings and persists them across restarts/updates.
+  void updateVideoOverlay(VideoOverlaySettings overlay) {
+    _settings = _settings.copyWith(videoOverlay: overlay);
+    notifyListeners();
+    unawaited(_persistSettings());
+  }
+
+  /// Resets subtitle, video color grading, and blur bar settings back to defaults.
+  void resetVideoOverlay() {
+    updateVideoOverlay(const VideoOverlaySettings());
   }
 
   void setTab(int index) {

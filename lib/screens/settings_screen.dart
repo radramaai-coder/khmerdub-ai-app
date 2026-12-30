@@ -19,10 +19,10 @@ class SettingsScreen extends StatelessWidget {
     final added = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.cardSurface,
+        backgroundColor: AppPalette.of(context).cardSurface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: AppColors.border),
+          side: BorderSide(color: AppPalette.of(context).border),
         ),
         title: const Text('បន្ថែម Gemini API Key'),
         content: Column(
@@ -131,12 +131,12 @@ class SettingsScreen extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: selected
                           ? AppColors.primaryStart.withValues(alpha: 0.14)
-                          : AppColors.background,
+                          : AppPalette.of(context).background,
                       borderRadius: BorderRadius.circular(13),
                       border: Border.all(
                         color: selected
                             ? AppColors.primaryStart
-                            : AppColors.border,
+                            : AppPalette.of(context).border,
                         width: selected ? 1.5 : 1,
                       ),
                     ),
@@ -148,7 +148,7 @@ class SettingsScreen extends StatelessWidget {
                               : Icons.radio_button_off_rounded,
                           color: selected
                               ? const Color(0xFFA78BFA)
-                              : AppColors.textMuted,
+                              : AppPalette.of(context).textMuted,
                           size: 20,
                         ),
                         const SizedBox(width: 10),
@@ -158,17 +158,17 @@ class SettingsScreen extends StatelessWidget {
                             children: [
                               Text(
                                 engine.title,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w700,
-                                  color: AppColors.textPrimary,
+                                  color: AppPalette.of(context).textPrimary,
                                 ),
                               ),
                               Text(
                                 engine.subtitle,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11.5,
-                                  color: AppColors.textSecondary,
+                                  color: AppPalette.of(context).textSecondary,
                                 ),
                               ),
                             ],
@@ -199,9 +199,9 @@ class SettingsScreen extends StatelessWidget {
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  color: AppColors.background,
+                  color: AppPalette.of(context).background,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
+                  border: Border.all(color: AppPalette.of(context).border),
                 ),
                 child: Row(
                   children: [
@@ -211,12 +211,12 @@ class SettingsScreen extends StatelessWidget {
                       color: Color(0xFFA78BFA),
                     ),
                     const SizedBox(width: 8),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'ម៉ូដែលបកប្រែ & ស្រង់អត្ថបទ',
                         style: TextStyle(
                           fontSize: 13,
-                          color: AppColors.textSecondary,
+                          color: AppPalette.of(context).textSecondary,
                         ),
                       ),
                     ),
@@ -249,7 +249,7 @@ class SettingsScreen extends StatelessWidget {
               // Auto-Switch Key toggle
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -258,14 +258,14 @@ class SettingsScreen extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
-                            color: AppColors.textPrimary,
+                            color: AppPalette.of(context).textPrimary,
                           ),
                         ),
                         Text(
                           'ប្តូរ Key ស្វ័យប្រវត្តិពេលអស់ Credit ឬ Error (429, 403, 5xx)',
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: AppColors.textSecondary,
+                            color: AppPalette.of(context).textSecondary,
                           ),
                         ),
                       ],
@@ -338,15 +338,15 @@ class SettingsScreen extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: AppColors.background,
+                    color: AppPalette.of(context).background,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.border),
+                    border: Border.all(color: AppPalette.of(context).border),
                   ),
-                  child: const Text(
+                  child: Text(
                     'មិនទាន់មាន Gemini API Key ទេ។ ចុច «បន្ថែម API Key» ដើម្បីប្រើការបកប្រែខ្មែរ។',
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: AppColors.textSecondary,
+                      color: AppPalette.of(context).textSecondary,
                     ),
                   ),
                 )
@@ -373,12 +373,12 @@ class SettingsScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'សំឡេងប្រុស [ប្រុស]',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 6),
@@ -387,7 +387,7 @@ class SettingsScreen extends StatelessWidget {
                         .any((v) => v.id == settings.maleVoice)
                     ? settings.maleVoice
                     : AppSettings.maleVoices.first.id,
-                dropdownColor: AppColors.cardSurfaceElevated,
+                dropdownColor: AppPalette.of(context).cardSurfaceElevated,
                 isExpanded: true,
                 items: AppSettings.maleVoices
                     .map(
@@ -408,12 +408,12 @@ class SettingsScreen extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 12),
-              const Text(
+              Text(
                 'សំឡេងស្រី [ស្រី]',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 6),
@@ -422,7 +422,7 @@ class SettingsScreen extends StatelessWidget {
                         .any((v) => v.id == settings.femaleVoice)
                     ? settings.femaleVoice
                     : AppSettings.femaleVoices.first.id,
-                dropdownColor: AppColors.cardSurfaceElevated,
+                dropdownColor: AppPalette.of(context).cardSurfaceElevated,
                 isExpanded: true,
                 items: AppSettings.femaleVoices
                     .map(
@@ -448,9 +448,9 @@ class SettingsScreen extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'TTS Cache៖ ${(state.ttsCacheBytes / (1024 * 1024)).toStringAsFixed(2)} MB',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: AppColors.textSecondary,
+                        color: AppPalette.of(context).textSecondary,
                       ),
                     ),
                   ),
@@ -484,7 +484,7 @@ class SettingsScreen extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -499,7 +499,7 @@ class SettingsScreen extends StatelessWidget {
                           'បិទសំឡេងនិយាយដើមដោយស្វ័យប្រវត្តិពេល Export វីដេអូ',
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: AppColors.textSecondary,
+                            color: AppPalette.of(context).textSecondary,
                           ),
                         ),
                       ],
@@ -516,7 +516,7 @@ class SettingsScreen extends StatelessWidget {
               const Divider(height: 16),
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -531,7 +531,7 @@ class SettingsScreen extends StatelessWidget {
                           'ប្រើ FFmpeg atempo / Edge TTS rate ដើម្បីរក្សា Pitch ធម្មជាតិ',
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: AppColors.textSecondary,
+                            color: AppPalette.of(context).textSecondary,
                           ),
                         ),
                       ],
@@ -546,18 +546,18 @@ class SettingsScreen extends StatelessWidget {
                 ],
               ),
               const Divider(height: 20),
-              const Text(
+              Text(
                 'ទម្រង់ Export ដើម (Auto H.265 → H.264)',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<ExportFormat>(
                 initialValue: settings.defaultExportFormat,
-                dropdownColor: AppColors.cardSurfaceElevated,
+                dropdownColor: AppPalette.of(context).cardSurfaceElevated,
                 isExpanded: true,
                 items: const [
                   ExportFormat.hd1080,
@@ -595,12 +595,12 @@ class SettingsScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'ម៉ាស៊ីន Vocal Remover (លុបសំឡេងនិយាយ ទុក BGM & SFX)',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 6),
@@ -621,12 +621,12 @@ class SettingsScreen extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: settings.vocalRemoverEngine == engine
                                 ? AppColors.primaryStart.withValues(alpha: 0.22)
-                                : AppColors.background,
+                                : AppPalette.of(context).background,
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
                               color: settings.vocalRemoverEngine == engine
                                   ? AppColors.primaryStart
-                                  : AppColors.border,
+                                  : AppPalette.of(context).border,
                             ),
                           ),
                           child: Column(
@@ -639,7 +639,7 @@ class SettingsScreen extends StatelessWidget {
                                   fontWeight: FontWeight.w700,
                                   color: settings.vocalRemoverEngine == engine
                                       ? const Color(0xFFE9D5FF)
-                                      : AppColors.textPrimary,
+                                      : AppPalette.of(context).textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 2),
@@ -647,9 +647,9 @@ class SettingsScreen extends StatelessWidget {
                                 engine == VocalRemoverEngine.aiOnnx
                                     ? 'ONNX / Isolate'
                                     : 'Fast FFmpeg',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 10,
-                                  color: AppColors.textSecondary,
+                                  color: AppPalette.of(context).textSecondary,
                                 ),
                               ),
                             ],
@@ -813,12 +813,12 @@ class _GeminiKeyRow extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
       decoration: BoxDecoration(
-        color: AppColors.background,
+        color: AppPalette.of(context).background,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: item.status == ApiKeyStatus.inUse
               ? AppColors.primaryStart.withValues(alpha: 0.6)
-              : AppColors.border,
+              : AppPalette.of(context).border,
         ),
       ),
       child: Row(
@@ -869,9 +869,9 @@ class _GeminiKeyRow extends StatelessWidget {
                   item.lastError != null
                       ? '${item.maskedKey} • ${item.lastError}'
                       : item.maskedKey,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11.5,
-                    color: AppColors.textSecondary,
+                    color: AppPalette.of(context).textSecondary,
                   ),
                 ),
               ],
@@ -912,9 +912,9 @@ class _LocalModelCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
-        color: AppColors.background,
+        color: AppPalette.of(context).background,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: AppPalette.of(context).border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -924,10 +924,10 @@ class _LocalModelCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   model.name,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: AppPalette.of(context).textPrimary,
                   ),
                 ),
               ),
@@ -954,9 +954,9 @@ class _LocalModelCard extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             model.description,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
-              color: AppColors.textSecondary,
+              color: AppPalette.of(context).textSecondary,
             ),
           ),
           if (model.isDownloading) ...[
@@ -966,7 +966,7 @@ class _LocalModelCard extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: model.downloadProgress.clamp(0.02, 1.0),
                 minHeight: 6,
-                backgroundColor: AppColors.border,
+                backgroundColor: AppPalette.of(context).border,
                 valueColor: const AlwaysStoppedAnimation<Color>(
                   AppColors.primaryStart,
                 ),
@@ -1000,8 +1000,8 @@ class _LocalModelCard extends StatelessWidget {
                   OutlinedButton.icon(
                     onPressed: onImport,
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textPrimary,
-                      side: const BorderSide(color: AppColors.border),
+                      foregroundColor: AppPalette.of(context).textPrimary,
+                      side: BorderSide(color: AppPalette.of(context).border),
                     ),
                     icon: const Icon(Icons.folder_open_rounded, size: 17),
                     label: const Text(
@@ -1052,9 +1052,9 @@ class _StorageCleanupCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: AppColors.cardSurface,
+        color: AppPalette.of(context).cardSurface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border),
+        border: Border.all(color: AppPalette.of(context).border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1083,12 +1083,12 @@ class _StorageCleanupCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Temporary files (ឯកសារបណ្តោះអាសន្ន)',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
+                        color: AppPalette.of(context).textPrimary,
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -1103,18 +1103,18 @@ class _StorageCleanupCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       'Saved app data: $savedLabel',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w500,
-                        color: AppColors.textSecondary,
+                        color: AppPalette.of(context).textSecondary,
                       ),
                     ),
                     const SizedBox(height: 2),
-                    const Text(
+                    Text(
                       'រួមមានគម្រោងសកម្ម, Batch, វីដេអូ Merge និងម៉ូដែល AI។',
                       style: TextStyle(
                         fontSize: 11.5,
-                        color: AppColors.textMuted,
+                        color: AppPalette.of(context).textMuted,
                         height: 1.35,
                       ),
                     ),
@@ -1124,11 +1124,11 @@ class _StorageCleanupCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'សម្អាតឯកសារបណ្តោះអាសន្ន និងឯកសារដែលបានលុបចេញតែលាក់ទុកក្នុងម៉ាស៊ីន (Cache, WAV, TTS, វីដេអូបណ្តោះអាសន្ន)។ គម្រោងសកម្ម និងវីដេអូដែលរក្សាទុកក្នុង Gallery នឹងមិនត្រូវបានលុបឡើយ។',
             style: TextStyle(
               fontSize: 12,
-              color: AppColors.textSecondary,
+              color: AppPalette.of(context).textSecondary,
               height: 1.45,
             ),
           ),

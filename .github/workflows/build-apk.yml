@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v2.5.0)
+      - name: Publish APK to GitHub Release (v2.6.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.5.0 >/dev/null 2>&1; then
-            gh release upload v2.5.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v2.6.0 >/dev/null 2>&1; then
+            gh release upload v2.6.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v2.5.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v2.5.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v2.5.0+19: Built on v2.4.0. New app launcher icon & in-app logo, animated startup splash/loading screen, Light/Dark mode toggle, compact phone UI, stricter lip-onset & subtitle highlight sync (never appears/speaks before character), live Khmer subtitle overlay, global ±100ms timing nudge, and undo deleted SRT segment."
+            gh release create v2.6.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v2.6.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v2.6.0+20: Fixed Light Mode invisible text across all 4 screens (AppPalette everywhere), added Gear Studio modal next to Export Video (Subtitles ON/OFF + style/color/size/opacity, live Video Color Grading brightness/contrast/saturation, and live frosted Blur Bar to cover original subtitles), fixed StorageCleanupService to strictly protect ALL active videos/batch/WAV/TTS/preview files on Clear & Update, and added automatic Gemini API Key cooldown auto-refresh."
           fi

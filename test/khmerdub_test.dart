@@ -1404,4 +1404,108 @@ void main() {
       expect(snappedEnd, greaterThanOrEqualTo(1480));
     });
   });
+
+  group('v2.6.0 Studio Overlay, Protected Clear & Key Auto-Refresh', () {
+    test('VideoOverlaySettings persists blur bar, color grading & subtitle toggle', () {
+      const defaults = VideoOverlaySettings();
+      expect(defaults.showSubtitles, isTrue);
+      expect(defaults.blurBarEnabled, isFalse);
+      expect(defaults.hasColorAdjustments, isFalse);
+
+      final custom = defaults.copyWith(
+        showSubtitles: false,
+        subtitleFontSize: 16,
+        subtitleColorHex: 0xFFFDE047,
+        blurBarEnabled: true,
+        blurBarY: 0.75,
+        blurBarHeight: 0.14,
+        videoBrightness: 0.15,
+        videoContrast: 1.2,
+      );
+      expect(custom.hasColorAdjustments, isTrue);
+      expect(custom.buildColorMatrix().length, equals(20));
+
+      final restored = VideoOverlaySettings.fromJson(custom.toJson());
+      expect(restored.showSubtitles, isFalse);
+      expect(restored.subtitleFontSize, equals(16));
+      expect(restored.subtitleColorHex, equals(0xFFFDE047));
+      expect(restored.blurBarEnabled, isTrue);
+      expect(restored.blurBarY, closeTo(0.75, 0.001));
+    });
+
+    test('StorageCleanupService protects active TTS, WAV, no_vocals & preview files', () async {
+      final tempRoot = await Directory.systemTemp.createTemp('khmerdub_t_');
+      final docsRoot = await Directory.systemTemp.createTemp('khmerdub_d_');
+      try {
+        final activeTts = File('${tempRoot.path}/khmerdub_tts_cache/keep.mp3')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([1, 2, 3]);
+        final activePreview = File('${docsRoot.path}/khmerdub_preview/p1.mp4')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([4, 5, 6]);
+        final orphanFile = File('${tempRoot.path}/khmerdub_tts_cache/orphan.mp3')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync([7, 8, 9, 10]);
+
+        final now = DateTime(2026, 12, 30);
+        final proj = VideoProject(
+          id: 'p1',
+          title: 'EP01.mp4',
+          videoPath: '${docsRoot.path}/ep01.mp4',
+          previewVideoPath: activePreview.path,
+          segments: [
+            SrtSegment(
+              id: 's1',
+              index: 1,
+              startMs: 0,
+              endMs: 1000,
+              originalText: 'hi',
+              khmerText: 'សួស្តី',
+              ttsAudioPath: activeTts.path,
+            ),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        );
+
+        final svc = StorageCleanupService();
+        final res = await svc.cleanTemporaryFiles(
+          [proj],
+          tempDirOverride: tempRoot,
+          docsDirOverride: docsRoot,
+        );
+        expect(activeTts.existsSync(), isTrue);
+        expect(activePreview.existsSync(), isTrue);
+        expect(orphanFile.existsSync(), isFalse);
+        expect(res.deletedFiles, equals(1));
+      } finally {
+        await tempRoot.delete(recursive: true);
+        await docsRoot.delete(recursive: true);
+      }
+    });
+
+    test('GeminiApiKey auto-refreshes after cooldown expires', () {
+      final now = DateTime(2026, 12, 30, 12, 0, 0);
+      final kRecent429 = GeminiApiKey(
+        id: 'k1',
+        label: 'Key 1',
+        apiKey: 'AIzaSyTest123456',
+        status: ApiKeyStatus.exhausted,
+        lastError: 'HTTP 429',
+        exhaustedAt: now.subtract(const Duration(seconds: 20)),
+      );
+      expect(kRecent429.isCooldownElapsed(now), isFalse);
+
+      final kExpired429 = kRecent429.copyWith(
+        exhaustedAt: now.subtract(const Duration(seconds: 65)),
+      );
+      expect(kExpired429.isCooldownElapsed(now), isTrue);
+
+      final kExpired500 = kRecent429.copyWith(
+        lastError: 'HTTP 503',
+        exhaustedAt: now.subtract(const Duration(seconds: 20)),
+      );
+      expect(kExpired500.isCooldownElapsed(now), isTrue);
+    });
+  });
 }

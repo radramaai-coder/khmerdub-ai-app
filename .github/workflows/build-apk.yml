@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v2.4.0)
+      - name: Publish APK to GitHub Release (v3.0.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.4.0 >/dev/null 2>&1; then
-            gh release upload v2.4.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v3.0.0 >/dev/null 2>&1; then
+            gh release upload v3.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v2.4.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v2.4.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v2.4.0+18: AI Vocal Remover Service (Offline ONNX / Isolate adaptive Mid-Side + Fast FFmpeg pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0 fallback) with cached no_vocals.wav checkpoint, 3 Original Audio modes (Remove Vocals Keep BGM & SFX with amix=normalize=0 + alimiter, Mute All, Ducking 20%), and Vocal Remover Model manager in Settings."
+            gh release create v3.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v3.0.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v3.0.0+19: Brand-new exact lip-sync & zero-miss transcription pipeline — FFmpeg vocal-isolated 16kHz PCM (highpass=80,lowpass=8000,loudnorm), sensitive Silero VAD (0.27, 0.12s, 0.18s, 3.0s) with zero early/trailing dead-air, deleted old coarse merging, strict <=3.0s non-overlapping post-processing, rapid 0ms-gap speaker-change diarization ([ប្រុស]/[ស្រី]), and verbatim Gemini 3.1 Flash Lite lip-sync prompt."
           fi

@@ -410,12 +410,12 @@ class GeminiService {
       startFrame = f;
     }
 
-    // 2. Refine speech offset (mouth close): ±500ms local search
+    // 2. Refine speech offset (mouth close): exact millisecond speech stops (0ms trailing dead-air!)
     if (rms[endFrame] < thresh) {
-      final minBack = math.max(startFrame + 25, endFrame - 50);
+      final minBack = math.max(startFrame + 12, endFrame - 50);
       for (int f = endFrame; f >= minBack; f--) {
         if (rms[f] >= thresh) {
-          endFrame = math.min(n - 1, f + 5); // 50ms natural tail release
+          endFrame = f;
           break;
         }
       }
@@ -425,26 +425,27 @@ class GeminiService {
       while (f < maxFwd && rms[f + 1] >= stayThresh) {
         f++;
       }
-      endFrame = math.min(n - 1, f + 5);
+      endFrame = f;
     }
 
-    final int snappedStart = (startFrame * fm).clamp(0, math.max(0, maxDurationMs - 200)).toInt();
+    final int snappedStart =
+        (startFrame * fm).clamp(0, math.max(0, maxDurationMs - 120)).toInt();
     final int snappedEnd = math
-        .max(snappedStart + 250, endFrame * fm)
-        .clamp(snappedStart + 200, maxDurationMs)
+        .max(snappedStart + 120, endFrame * fm)
+        .clamp(snappedStart + 120, maxDurationMs)
         .toInt();
     return (snappedStart, snappedEnd);
   }
 
   /// Extracts exact measured acoustic voice-activity windows (`MM:SS.mmm–MM:SS.mmm`)
   /// from [envelope] starting strictly at confirmed voice onset (zero early lead-in!)
-  /// so Gemini anchors every spoken sentence directly to the speaker's mouth opening.
+  /// and ending strictly when speech stops (zero trailing dead-air!).
   static List<(int startMs, int endMs)> extractAcousticSpeechAnchors(
     SpeechEnvelope envelope, {
     required int chunkDurationMs,
-    int minSpeechMs = 200,
-    int mergeGapMs = 650,
-    int maxAnchors = 32,
+    int minSpeechMs = 120,
+    int mergeGapMs = 180,
+    int maxAnchors = 48,
   }) {
     if (!envelope.hasSpeech || envelope.frameRms.isEmpty) return const [];
     final rms = envelope.frameRms;
@@ -462,9 +463,8 @@ class GeminiService {
 
     void flush() {
       if (runStart != null && lastVoiced >= runStart! && voicedCount >= minFrames) {
-        // Strict onset: NEVER subtract pre-speech frames before character speaks!
         final sMs = math.max(0, runStart! * fm);
-        final eMs = math.min(chunkDurationMs, (lastVoiced + 3) * fm);
+        final eMs = math.min(chunkDurationMs, (lastVoiced + 1) * fm);
         if (eMs - sMs >= minSpeechMs) {
           anchors.add((sMs, eMs));
         }
@@ -499,19 +499,15 @@ class GeminiService {
     return anchors;
   }
 
-  /// Splits any segment that accidentally spans across a genuine **1–3+ second
-  /// closed-mouth silence pause** (`>= minPauseMs`, default `850ms`) into
-  /// separate lip-locked SRT lines:
-  /// - Continuous speech (`< 850ms` breaths) stays intact as 1–2 natural phrases.
-  /// - Any real `0.85s–3.0s+` pause where the character stops talking breaks
-  ///   strictly into a NEW subtitle starting right when their mouth opens again!
+  /// Splits any segment spanning across a silence pause (`>= minPauseMs`, default `180ms`)
+  /// into separate lip-locked SRT lines with zero trailing dead-air.
   static List<SrtSegment> splitSegmentsOnSilencePauses({
     required SpeechEnvelope envelope,
     required List<SrtSegment> segments,
     required int chunkOffsetMs,
     required int chunkDurationMs,
     int minPauseMs = SrtSegmenter.pauseSplitThresholdMs,
-    int minSpeechSideMs = 260,
+    int minSpeechSideMs = 120,
   }) {
     if (!envelope.hasSpeech || envelope.frameRms.isEmpty || segments.isEmpty) {
       return segments;
@@ -1001,21 +997,16 @@ class GeminiService {
                 'Lock every "start" and "end" timestamp strictly to these measured acoustic speech windows (skip any window that is only music/SFX).';
 
         final prompt = '''
-You are a ZERO-OMISSION precision lip-sync subtitle transcriber.
-This audio clip is EXACTLY $chunkEndClock long (00:00.000 to $chunkEndClock).$anchorGuide
-Transcribe EVERY SINGLE human spoken dialogue line word-for-word from 00:00.000 all the way to $chunkEndClock.
-CRITICAL RULES:
-1. ZERO OMISSIONS: NEVER skip, summarize, or drop ANY spoken phrase — capture whispers, quick 1-word replies ("Yes", "No", "Wait", "Hey"), emotional exclamations, overlapping back-to-back replies, AND speech near the very end ($chunkEndClock).
-2. STRICT LIP-ONSET TIMING (NEVER EARLY!): Wait until the EXACT millisecond the speaker's mouth opens and the FIRST audible spoken syllable begins before setting "start". NEVER start early during pre-speech silence, inhalation, or scene lead-in! Align strictly to the measured acoustic voice windows above within 00:00.000–$chunkEndClock.
-3. SKIP PURE NON-SPEECH & SINGING: Omit instrumental music, singing/song lyrics, sound effects, and silence. If no speech exists, return [].
-4. SHORT, TIGHT LIP-SYNC PHRASES & STRICT PAUSE/SPEAKER SPLIT:
-   - Keep each subtitle line naturally SHORT and crisp (typically 1.0s–3.5s, one short spoken clause per line) so Khmer dubbing fits the character's mouth movement cleanly without dragging.
-   - STRICT PAUSE SPLIT: Whenever a character stops speaking / pauses (>= 0.55s), end the current subtitle right when their mouth closes and start a BRAND NEW subtitle only when they open their mouth again!
-   - STRICT SPEAKER-SWITCH SPLIT (EVEN WITH 0.0s GAP!): The INSTANT a different character starts speaking (even immediately after the previous speaker with zero pause!), you MUST end the previous subtitle and create a BRAND NEW subtitle starting at the new character's exact first syllable! NEVER combine two different speakers into one subtitle.
-5. NO HALLUCINATION: Never repeat the same word/phrase in a loop.
-6. 100% ACCURATE SPEAKER GENDER ("male" or "female"): Listen closely to the speaker's actual vocal pitch, chest resonance, vocal-tract timbre, and speaker identity across turns. Adult men, young men, and elderly men MUST be "male"; adult women, young women, girls, and elderly women MUST be "female". Every speaker switch (male → female, female → male, or person A → person B) MUST be its own separate subtitle object with exact "start", "end", and "gender"!
-7. Return ONLY a strict JSON array using exact "MM:SS.mmm" timestamps within 00:00.000–$chunkEndClock:
-[{"start":"00:01.250","end":"00:05.800","text":"Complete natural spoken dialogue sentence here","gender":"male"}]
+Transcribe EVERY single spoken word verbatim—do NOT omit, skip, or summarize any word, whisper, gasp, or short exclamation. Set `start` to the exact moment the character's speech begins and `end` to the exact moment it stops. Whenever a DIFFERENT speaker begins talking, immediately start a NEW segment. Never combine two speakers in one line.
+This audio clip is EXACTLY $chunkEndClock long (00:00:00.000 to 00:$chunkEndClock).$anchorGuide
+ADDITIONAL RULES:
+- Start each segment at the exact millisecond speech begins (zero early padding, zero late delay).
+- End each segment at the exact millisecond speech stops (zero trailing dead-air).
+- Keep segments short and tight (<= 3.0s). Whenever a pause >= 0.18s occurs or a different character speaks (even with 0ms gap), immediately start a NEW segment.
+- Omit pure instrumental music, singing/song lyrics, and silence. If no speech exists, return [].
+- Never repeat the same word/phrase in a loop.
+- Tag every line accurately with "ប្រុស" (male) or "ស្រី" (female).
+Output strict JSON: [{"start":"HH:MM:SS.mmm","end":"HH:MM:SS.mmm","gender":"ប្រុស|ស្រី","text":"..."}]
 ''';
 
         final body = {

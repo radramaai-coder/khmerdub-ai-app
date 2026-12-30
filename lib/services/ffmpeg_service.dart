@@ -237,10 +237,10 @@ class FfmpegService {
   /// Lightweight voice-clarity FFmpeg filter applied before Sherpa-ONNX VAD/ASR
   /// to cut low rumble (<80Hz) and boost soft/quiet character dialogue cleanly.
   static const String asrVoiceClarityFilter =
-      'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11';
+      'highpass=f=80,lowpass=f=8000,loudnorm=I=-16:TP=-1.5:LRA=11';
 
   /// Extracts 16kHz mono 16-bit PCM WAV with pre-normalized voice-clarity
-  /// filtering (`highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11`) and content-hash
+  /// filtering (`highpass=f=80,lowpass=f=8000,loudnorm=I=-16:TP=-1.5:LRA=11`) and content-hash
   /// disk caching so soft/short dialogue is captured accurately.
   Future<String> extractAudioWav16k(
     String videoPath,
@@ -268,7 +268,7 @@ class FfmpegService {
     if (!await wavDir.exists()) {
       await wavDir.create(recursive: true);
     }
-    final outPath = p.join(wavDir.path, 'asr_v4_${cacheHash}_16k.wav');
+    final outPath = p.join(wavDir.path, 'asr_v5_${cacheHash}_16k.wav');
     final outFile = File(outPath);
 
     // Cache hit: reuse existing PTS-locked pre-normalized 16kHz WAV immediately!

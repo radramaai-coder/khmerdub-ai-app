@@ -44,17 +44,17 @@ class SherpaModelInfo {
 /// - **Background Isolate Execution**: keeps all native C++ VAD & ASR completely off
 ///   the UI thread to prevent freezes and Android ANR crashes.
 class SherpaOnnxService {
-  // Tuned Silero VAD parameters for continuous 1–2 sentence lip-sync + strict 1–3s pause split:
-  // - threshold = 0.28: captures soft/quiet dialogue without dropping lines
-  // - minSpeechDuration = 0.15s: captures genuine isolated short replies
-  // - minSilenceDuration = 0.65s: keeps continuous 1–2 sentences united, splits cleanly on 1s–3s pauses!
-  // - maxSpeechDuration = 7.0s: allows full 40–65 character sentences to decode with full context!
-  static const double sileroThreshold = 0.28;
-  static const double sileroMinSpeechDuration = 0.15;
-  static const double sileroMinSilenceDuration = 0.65;
-  static const double sileroMaxSpeechDuration = 7.0;
+  // Exact Lip-Sync & Zero-Miss Silero VAD parameters (v3.0.0):
+  // - threshold = 0.27 (0.25–0.30): catches soft/whispered words without dropping lines
+  // - minSpeechDuration = 0.12s: catches 1-word replies ("Yes", "No", "Wait")
+  // - minSilenceDuration = 0.18s (0.15–0.20s): cuts immediately when speech stops
+  // - maxSpeechDuration = 3.0s: keeps segments tight and short
+  static const double sileroThreshold = 0.27;
+  static const double sileroMinSpeechDuration = 0.12;
+  static const double sileroMinSilenceDuration = 0.18;
+  static const double sileroMaxSpeechDuration = 3.0;
   static const int sileroWindowSize = 512; // 32ms at 16kHz
-  static const double vadPadSeconds = 0.10; // ±0.10s pre/post padding
+  static const double vadPadSeconds = 0.10; // ±0.10s decode-only audio padding
 
   static const String sileroVadFileName = 'silero_vad.onnx';
   static const String sileroVadUrl =
@@ -90,9 +90,9 @@ class SherpaOnnxService {
     );
   }
 
-  /// Applies ±[vadPadSeconds] (0.10s) padding to a detected speech range
-  /// while clamping strictly within `[0, totalSamples]` so exact timeline
-  /// offsets are preserved without clipping the start/end of words.
+  /// Applies ±[vadPadSeconds] (0.10s) decode-only padding to a detected speech
+  /// range while clamping strictly within `[0, totalSamples]` so consonants are
+  /// never clipped during ASR decoding (final timestamps stay exact!).
   static (int startSample, int endSample) applySpeechPadding({
     required int rawStartSample,
     required int rawEndSample,
@@ -106,10 +106,8 @@ class SherpaOnnxService {
     return (paddedStart, paddedEnd);
   }
 
-  /// Anchors final SRT `(startMs, endMs)` tightly to lip movement:
-  /// - Decodes padded `[padStartSample, padEndSample]` so consonants are never clipped,
-  /// - Emits exact spoken bounds from Sherpa token [timestampsSec] when available,
-  ///   or falls back cleanly to the unpadded VAD `[rawStartSample, rawEndSample]`.
+  /// Anchors final SRT `(startMs, endMs)` strictly to the exact voice start
+  /// and end milliseconds (zero early padding, zero late delay, zero trailing drag).
   static (int startMs, int endMs) refineWindowTimestamps({
     required int rawStartSample,
     required int rawEndSample,
@@ -125,13 +123,15 @@ class SherpaOnnxService {
 
     final validTs = timestampsSec.where((t) => t.isFinite && t >= 0.0).toList();
     if (validTs.isNotEmpty) {
-      // Strict lip-onset alignment: start right at the first spoken token (0ms early pull!).
+      // Exact onset & exact offset: 0ms early pull, 0ms trailing dead-air!
       final firstMs = padStartMs + (validTs.first * 1000).round();
-      final lastMs = padStartMs + (validTs.last * 1000).round() + 150;
-      final int anchoredStart = firstMs.clamp(padStartMs, math.max(padStartMs, padEndMs - 200)).toInt();
+      final lastMs = padStartMs + (validTs.last * 1000).round();
+      final int anchoredStart = firstMs
+          .clamp(padStartMs, math.max(padStartMs, padEndMs - 120))
+          .toInt();
       final int anchoredEnd = math
-          .max(anchoredStart + 250, lastMs)
-          .clamp(anchoredStart + 200, padEndMs)
+          .max(anchoredStart + 120, lastMs)
+          .clamp(anchoredStart + 120, padEndMs)
           .toInt();
       return (anchoredStart, anchoredEnd);
     }

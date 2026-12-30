@@ -195,7 +195,7 @@ class GenderAiService {
     required List<double> pcmSamples,
     required List<SrtSegment> segments,
     int sampleRate = 16000,
-    int minSegmentDurationMs = 1300,
+    int minSegmentDurationMs = 800,
   }) {
     if (pcmSamples.isEmpty || segments.isEmpty) return segments;
 
@@ -206,7 +206,7 @@ class GenderAiService {
       final khText = seg.khmerText.trim();
       final primaryLen = origText.isNotEmpty ? origText.runes.length : khText.runes.length;
 
-      if (spanMs < minSegmentDurationMs || primaryLen < 8) {
+      if (spanMs < minSegmentDurationMs || primaryLen < 6) {
         out.add(seg);
         continue;
       }
@@ -217,7 +217,7 @@ class GenderAiService {
       final endSample = ((seg.endMs / 1000.0) * sampleRate)
           .round()
           .clamp(startSample, pcmSamples.length);
-      if (endSample - startSample < (sampleRate * 1.2).round()) {
+      if (endSample - startSample < (sampleRate * 0.75).round()) {
         out.add(seg);
         continue;
       }
@@ -245,8 +245,8 @@ class GenderAiService {
 
       for (int t = 0; t < turns.length; t++) {
         final turn = turns[t];
-        final gStart = (seg.startMs + turn.startMs).clamp(seg.startMs, seg.endMs - 200);
-        final gEnd = (seg.startMs + turn.endMs).clamp(gStart + 250, seg.endMs);
+        final gStart = (seg.startMs + turn.startMs).clamp(seg.startMs, seg.endMs - 120);
+        final gEnd = (seg.startMs + turn.endMs).clamp(gStart + 120, seg.endMs);
         out.add(
           seg.copyWith(
             id: '${seg.id}_spk$t',
@@ -279,15 +279,15 @@ class GenderAiService {
       detectSpeakerTurns(
     List<double> samples, {
     int sampleRate = 16000,
-    int minTurnMs = 420,
-    int minVoicedFramesPerTurn = 4,
+    int minTurnMs = 280,
+    int minVoicedFramesPerTurn = 3,
     double minPitchDeltaHz = 42.0,
   }) {
     const int halfWindow = 256;
     final int minLag = math.max(16, (sampleRate / 360.0).floor());
     final int maxLag = (sampleRate / 70.0).ceil();
     final int frameLen = halfWindow + maxLag + 2;
-    final int hopSize = math.max(160, (sampleRate * 0.050).round()); // 50ms step
+    final int hopSize = math.max(160, (sampleRate * 0.040).round()); // 40ms step
 
     if (samples.length < frameLen * 4) return const [];
 

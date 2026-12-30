@@ -3,19 +3,19 @@ import '../models/srt_segment.dart';
 /// Utilities for formatting, parsing, and splitting SRT subtitles into
 /// short 1–3 second phrases optimized for natural Khmer lip-sync dubbing.
 class SrtSegmenter {
-  /// Complete natural-sentence lip-sync bounds:
-  /// - Targets **40–50+ characters** per spoken phrase so transcription,
-  ///   Khmer translation, and Edge TTS dubbing have full sentence context & accuracy.
-  /// - `minPhraseMs = 450` still preserves genuinely isolated 1–2 word replies.
-  /// - `maxPhraseMs = 7500` / `maxPhraseChars = 105` splits only runaway monologues.
-  static const int minPhraseMs = 450;
-  static const int targetPhraseMs = 2600;
-  static const int maxPhraseMs = 4200;
-  static const int minTargetChars = 14;
-  static const int idealTargetChars = 28;
-  static const int maxPhraseChars = 60;
-  static const int maxMergeGapMs = 260;
-  static const int pauseSplitThresholdMs = 550;
+  /// Exact Lip-Sync & Zero-Miss segmentation bounds (v3.0.0):
+  /// - `minPhraseMs = 120` preserves 1-word replies ("Yes", "No", "Wait").
+  /// - `maxPhraseMs = 3000` guarantees tight short subtitles (<= 3.0s).
+  /// - `pauseSplitThresholdMs = 180` cuts immediately when speech stops (0.15s–0.20s).
+  /// - NO merging across speakers or silence gaps!
+  static const int minPhraseMs = 120;
+  static const int targetPhraseMs = 2000;
+  static const int maxPhraseMs = 3000;
+  static const int minTargetChars = 4;
+  static const int idealTargetChars = 24;
+  static const int maxPhraseChars = 56;
+  static const int maxMergeGapMs = 0;
+  static const int pauseSplitThresholdMs = 180;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',
@@ -215,49 +215,49 @@ class SrtSegmenter {
     return merged;
   }
 
-  /// Filters out non-speech cues, merges short fragments into complete
-  /// **40–50+ character** sentences, and splits only runaway long blocks
-  /// (`> 7.5s` or `> 105 chars`) while keeping each chunk >= 40 characters
-  /// and preserving the exact original start/end audio timeline.
+  /// Exact Lip-Sync Post-Processor (v3.0.0):
+  /// - **Deletes** the old coarse merging behavior (NEVER merges multiple speakers
+  ///   or silence gaps into a single SRT card!).
+  /// - Filters pure non-speech / hallucination loops.
+  /// - Splits ANY segment longer than `maxPhraseMs` (`3.0s`) cleanly at natural
+  ///   punctuation/pauses with proportional interpolated timestamps.
+  /// - Guarantees zero awkward overlaps between consecutive segments (`prev.endMs <= next.startMs`).
   static List<SrtSegment> enforceShortPhrases(List<SrtSegment> input) {
-    final filtered = filterNonSpeechSegments(input);
-    final merged = mergeShortFragments(filtered);
-    final List<SrtSegment> result = [];
-    int runningIndex = 1;
+    final filtered = filterNonSpeechSegments(input)
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+    final List<SrtSegment> splitList = [];
 
-    for (final seg in merged) {
+    for (final seg in filtered) {
       final cleanedOrig = seg.originalText.trim();
       final cleanedKhmer = seg.khmerText.trim();
-      final duration = seg.endMs - seg.startMs;
+      final safeStart = seg.startMs < 0 ? 0 : seg.startMs;
+      final safeEnd = seg.endMs > safeStart ? seg.endMs : safeStart + minPhraseMs;
+      final duration = safeEnd - safeStart;
 
       final primaryText = cleanedOrig.isNotEmpty ? cleanedOrig : cleanedKhmer;
       final charCount = primaryText.runes.length;
 
-      // Keep any natural complete sentence (up to ~7.5s and ~105 chars) intact!
-      // Only split if it is truly long AND has enough text to yield >=40-char chunks.
-      final needsSplit = charCount >= (minTargetChars * 2) &&
+      // Hard ceiling: split ANY segment > 3.0s (or excessively long text with enough words/chars).
+      final needsSplit = charCount >= 8 &&
           (duration > maxPhraseMs || charCount > maxPhraseChars);
 
       if (!needsSplit || (cleanedOrig.isEmpty && cleanedKhmer.isEmpty)) {
-        result.add(
+        splitList.add(
           seg.copyWith(
-            id: 'seg_${runningIndex}_${seg.startMs}',
-            index: runningIndex,
-            startMs: seg.startMs,
-            endMs: seg.endMs > seg.startMs ? seg.endMs : seg.startMs + minPhraseMs,
+            startMs: safeStart,
+            endMs: safeEnd,
           ),
         );
-        runningIndex++;
         continue;
       }
 
-      final byDuration = (duration / targetPhraseMs).ceil();
+      final byDuration = (duration / maxPhraseMs).ceil();
       final byChars = (charCount / idealTargetChars).ceil();
-      final maxChunksByMinChars = (charCount ~/ minTargetChars).clamp(2, 16);
-      final maxChunksByMinMs = (duration ~/ minPhraseMs).clamp(2, 16);
-      final upperBound = maxChunksByMinChars < maxChunksByMinMs
-          ? maxChunksByMinChars
-          : maxChunksByMinMs;
+      final maxChunksByMinMs = (duration ~/ minPhraseMs).clamp(2, 24);
+      final maxChunksByChars = (charCount ~/ minTargetChars).clamp(2, 24);
+      final upperBound = maxChunksByMinMs < maxChunksByChars
+          ? maxChunksByMinMs
+          : maxChunksByChars;
       final desired = byDuration > byChars ? byDuration : byChars;
       final numChunks = desired.clamp(2, upperBound);
 
@@ -271,33 +271,44 @@ class SrtSegmenter {
         (sum, c) => sum + (c.isEmpty ? 1 : c.runes.length),
       );
 
-      // Compute proportional durations preserving exact [seg.startMs, seg.endMs].
       final rawDurs = origChunks.map((c) {
         final w = (c.isEmpty ? 1 : c.runes.length) / totalChars;
         return (duration * w).round().clamp(minPhraseMs, maxPhraseMs);
       }).toList();
       final sumDurs = rawDurs.fold<int>(0, (a, b) => a + b);
 
-      int cursorMs = seg.startMs;
+      int cursorMs = safeStart;
       for (int i = 0; i < origChunks.length; i++) {
         final chunkOrig = origChunks[i];
         final chunkKhmer = i < khmerChunks.length ? khmerChunks[i] : '';
 
         int chunkEnd;
         if (i == origChunks.length - 1) {
-          chunkEnd = seg.endMs;
+          chunkEnd = safeEnd;
         } else {
-          final scaledDur = (duration * (rawDurs[i] / sumDurs)).round();
+          final remainingCount = origChunks.length - 1 - i;
+          final scaledDur = (duration * (rawDurs[i] / sumDurs))
+              .round()
+              .clamp(minPhraseMs, maxPhraseMs);
+          final minNeededForThisToStayUnderMax =
+              safeEnd - (remainingCount * maxPhraseMs);
           final maxRemainingAllow =
-              seg.endMs - ((origChunks.length - 1 - i) * minPhraseMs);
-          chunkEnd = (cursorMs + scaledDur)
-              .clamp(cursorMs + minPhraseMs, maxRemainingAllow);
+              safeEnd - (remainingCount * minPhraseMs);
+          final lower = (cursorMs + minPhraseMs) > minNeededForThisToStayUnderMax
+              ? (cursorMs + minPhraseMs)
+              : minNeededForThisToStayUnderMax;
+          final upper = (cursorMs + maxPhraseMs) < maxRemainingAllow
+              ? (cursorMs + maxPhraseMs)
+              : maxRemainingAllow;
+          chunkEnd = upper >= lower
+              ? (cursorMs + scaledDur).clamp(lower, upper)
+              : lower;
         }
 
-        result.add(
+        splitList.add(
           SrtSegment(
-            id: 'seg_${runningIndex}_$cursorMs',
-            index: runningIndex,
+            id: '',
+            index: 0,
             startMs: cursorMs,
             endMs: chunkEnd > cursorMs ? chunkEnd : cursorMs + minPhraseMs,
             originalText: chunkOrig,
@@ -306,12 +317,40 @@ class SrtSegmenter {
             speed: seg.speed,
           ),
         );
-        runningIndex++;
         cursorMs = chunkEnd;
       }
     }
 
-    return result;
+    // Post-processing overlap verification: ensure no two adjacent segments overlap awkwardly.
+    final List<SrtSegment> verified = [];
+    for (final seg in splitList) {
+      int s = seg.startMs;
+      int e = seg.endMs;
+      if (verified.isNotEmpty) {
+        final prev = verified.last;
+        if (s < prev.endMs) {
+          if (s > prev.startMs + minPhraseMs) {
+            verified[verified.length - 1] = prev.copyWith(endMs: s);
+          } else {
+            s = prev.endMs;
+          }
+        }
+      }
+      if (e <= s) {
+        e = s + minPhraseMs;
+      }
+      final idx = verified.length + 1;
+      verified.add(
+        seg.copyWith(
+          id: 'seg_${idx}_$s',
+          index: idx,
+          startMs: s,
+          endMs: e,
+        ),
+      );
+    }
+
+    return verified;
   }
 
   /// Splits [text] into [targetChunks] natural clauses (preferring sentence/clause

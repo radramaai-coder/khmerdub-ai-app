@@ -111,13 +111,14 @@ void main() {
       ];
 
       final result = SrtSegmenter.enforceShortPhrases(choppy);
-      expect(result.length, greaterThanOrEqualTo(2));
+      // v3.0.0: NO coarse merging — keeps every spoken turn & gap separate!
+      expect(result.length, equals(4));
       expect(result.first.startMs, equals(1000));
       expect(result.last.originalText, equals('Wait for me!'));
       expect(result.last.gender, equals(SpeakerGender.female));
     });
 
-    test('splits long segment (>4.2s) into short lip-sync phrases & preserves exact timeline', () {
+    test('splits long segment (>3.0s) into tight non-overlapping <=3.0s lip-sync phrases', () {
       const longSeg = SrtSegment(
         id: '1',
         index: 1,
@@ -129,10 +130,12 @@ void main() {
       );
 
       final chunks = SrtSegmenter.enforceShortPhrases([longSeg]);
-      expect(chunks.length, greaterThanOrEqualTo(3));
-      for (final c in chunks) {
-        expect(c.originalText.runes.length, greaterThanOrEqualTo(14));
-        expect(c.durationMs, lessThanOrEqualTo(SrtSegmenter.maxPhraseMs));
+      expect(chunks.length, greaterThanOrEqualTo(4));
+      for (int i = 0; i < chunks.length; i++) {
+        expect(chunks[i].durationMs, lessThanOrEqualTo(SrtSegmenter.maxPhraseMs));
+        if (i > 0) {
+          expect(chunks[i].startMs, greaterThanOrEqualTo(chunks[i - 1].endMs));
+        }
       }
       expect(chunks.first.startMs, 1200);
       expect(chunks.last.endMs, 10200);
@@ -162,10 +165,10 @@ void main() {
   });
 
   group('FfmpegService Codec, Loudnorm Pre-Normalization, Dialogue-Gated Mid-Side Vocal Removal & Merge', () {
-    test('uses exact highpass=80 + loudnorm I=-16:TP=-1.5:LRA=11 ASR clarity filter', () {
+    test('uses exact highpass=80 + lowpass=8000 + loudnorm I=-16:TP=-1.5:LRA=11 ASR clarity filter', () {
       expect(
         FfmpegService.asrVoiceClarityFilter,
-        equals('highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11'),
+        equals('highpass=f=80,lowpass=f=8000,loudnorm=I=-16:TP=-1.5:LRA=11'),
       );
     });
 
@@ -293,12 +296,12 @@ void main() {
       expect(list3, equals(['01_video.mp4', '02_video.mp4', '10_video.mp4']));
     });
 
-    test('configures Silero VAD for complete 40–50+ char sentences & ±0.10s padding', () {
+    test('configures Silero VAD for exact lip-sync (0.27, 0.12s, 0.18s, 3.0s)', () {
       final cfg = SherpaOnnxService.buildTunedSileroVadConfig('/tmp/silero_vad.onnx');
-      expect(cfg.sileroVad.threshold, inInclusiveRange(0.28, 0.35));
-      expect(cfg.sileroVad.minSpeechDuration, inInclusiveRange(0.15, 0.20));
-      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.55, 0.75));
-      expect(cfg.sileroVad.maxSpeechDuration, inInclusiveRange(6.5, 7.5));
+      expect(cfg.sileroVad.threshold, inInclusiveRange(0.25, 0.30));
+      expect(cfg.sileroVad.minSpeechDuration, closeTo(0.12, 0.001));
+      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.15, 0.20));
+      expect(cfg.sileroVad.maxSpeechDuration, closeTo(3.0, 0.001));
 
       final padded = SherpaOnnxService.applySpeechPadding(
         rawStartSample: 16000, // 1.00s
@@ -760,7 +763,7 @@ void main() {
         maxDurationMs: 5000,
       );
       expect(snappedStart, inInclusiveRange(1500, 1530)); // Never starts before 1500ms lip onset!
-      expect(snappedEnd, inInclusiveRange(3400, 3480)); // Locked right after 3400ms offset!
+      expect(snappedEnd, inInclusiveRange(3380, 3420)); // Exact 3400ms mouth close (0ms trailing dead-air!)
     });
 
     test('SherpaOnnxService anchors token timestamps accurately and drops BGM events', () {
@@ -774,7 +777,7 @@ void main() {
         timestampsSec: const [0.14, 0.85, 1.90],
       );
       expect(s1, equals(1040)); // 900 + 140 (0ms early pull!)
-      expect(e1, equals(2950)); // 900 + 1900 + 150
+      expect(e1, equals(2800)); // 900 + 1900 (0ms trailing dead-air!)
 
       // Without token timestamps, falls back strictly to unpadded raw VAD bounds (1000ms..3000ms)
       final (s2, e2) = SherpaOnnxService.refineWindowTimestamps(

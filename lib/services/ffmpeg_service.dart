@@ -545,8 +545,8 @@ class FfmpegService {
     }
 
     if (effectiveTtsMs <= allowedSlotMs) return 1.0;
-    // Cap at 1.68x so pitch-preserved Khmer speech stays natural and never sounds distorted.
-    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 1.68);
+    // Cap at 1.85x so full uncut Khmer sentences keep pace naturally without pitch distortion.
+    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 1.85);
   }
 
   /// Decides the optimal FFmpeg merge strategy for a set of probed videos.
@@ -1264,8 +1264,8 @@ class FfmpegService {
           final filterParts = <String>[
             'aresample=24000',
             'aformat=channel_layouts=mono',
-            // Trim MP3 encoder/TTS leading silence so Khmer dub hits lips on frame 1!
-            'silenceremove=start_periods=1:start_threshold=-45dB',
+            // Gentle leading silence trim (-50dB) so soft Khmer opening consonants are NEVER clipped.
+            'silenceremove=start_periods=1:start_threshold=-50dB',
             'asetpts=PTS-STARTPTS',
           ];
           final atempoChain = buildAtempoFilterChain(atempoFactor);
@@ -1273,13 +1273,8 @@ class FfmpegService {
             filterParts.add(atempoChain);
             filterParts.add('asetpts=PTS-STARTPTS');
           }
-          // Hard anti-bleed clamp strictly before next speaker's start timestamp.
-          if (nextStartMs != null && nextStartMs > seg.startMs + 250) {
-            final maxClipSec =
-                ((nextStartMs - seg.startMs - 35) / 1000.0).clamp(0.25, 30.0);
-            filterParts.add('atrim=0:${maxClipSec.toStringAsFixed(3)}');
-            filterParts.add('asetpts=PTS-STARTPTS');
-          }
+          // NO hard `atrim` cut! Every Khmer word/sentence must play 100% completely
+          // without slicing the ending; natural pitch-preserving `atempo` handles pacing.
           final delayMs = seg.startMs.clamp(0, totalDurationMs);
           filterParts.add('adelay=$delayMs:all=1');
 

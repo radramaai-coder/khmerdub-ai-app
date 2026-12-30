@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v2.9.1)
+      - name: Publish APK to GitHub Release (v2.9.2)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.9.1 >/dev/null 2>&1; then
-            gh release upload v2.9.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v2.9.2 >/dev/null 2>&1; then
+            gh release upload v2.9.2 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v2.9.1 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v2.9.1 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v2.9.1+24: Fixed critical bug where Export with Blur Bar/Color Overlay skipped building mixedVoiceTrack when baked Preview MP4 existed (causing missing Khmer voice!), and removed remaining H.264/H.265 conversion labels from Export Modal, Batch, and Project badges."
+            gh release create v2.9.2 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v2.9.2 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v2.9.2+25: Removed hard FFmpeg atrim clip truncation so every Khmer word/sentence plays 100% completely, softened silenceremove (-50dB) to protect opening consonants, tuned natural pitch-preserving atempo cap (1.85x), and updated Gemini translation prompt to never cut or shorten Khmer sentences."
           fi

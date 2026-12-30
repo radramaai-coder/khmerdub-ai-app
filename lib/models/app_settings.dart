@@ -101,6 +101,7 @@ class AppSettings {
   final int parallelTtsConcurrency;
   final double backgroundAudioVolume;
   final VocalRemoverEngine vocalRemoverEngine;
+  final bool isDarkMode;
 
   const AppSettings({
     this.transcribeEngine = TranscribeEngine.sherpaOnnx,
@@ -116,6 +117,7 @@ class AppSettings {
     this.parallelTtsConcurrency = 3,
     this.backgroundAudioVolume = 0.32,
     this.vocalRemoverEngine = VocalRemoverEngine.aiOnnx,
+    this.isDarkMode = true,
   });
 
   AppSettings copyWith({
@@ -132,6 +134,7 @@ class AppSettings {
     int? parallelTtsConcurrency,
     double? backgroundAudioVolume,
     VocalRemoverEngine? vocalRemoverEngine,
+    bool? isDarkMode,
   }) {
     return AppSettings(
       transcribeEngine: transcribeEngine ?? this.transcribeEngine,
@@ -151,6 +154,7 @@ class AppSettings {
       backgroundAudioVolume:
           (backgroundAudioVolume ?? this.backgroundAudioVolume).clamp(0.0, 1.0),
       vocalRemoverEngine: vocalRemoverEngine ?? this.vocalRemoverEngine,
+      isDarkMode: isDarkMode ?? this.isDarkMode,
     );
   }
 
@@ -168,6 +172,7 @@ class AppSettings {
         'parallelTtsConcurrency': parallelTtsConcurrency,
         'backgroundAudioVolume': backgroundAudioVolume,
         'vocalRemoverEngine': vocalRemoverEngine.name,
+        'isDarkMode': isDarkMode,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -210,6 +215,7 @@ class AppSettings {
           ((json['backgroundAudioVolume'] as num?)?.toDouble() ?? 0.32)
               .clamp(0.0, 1.0),
       vocalRemoverEngine: vocalEngine,
+      isDarkMode: json['isDarkMode'] as bool? ?? true,
     );
   }
 }

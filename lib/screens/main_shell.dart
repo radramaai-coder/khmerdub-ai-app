@@ -14,15 +14,18 @@ class MainShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final palette = AppPalette.of(context);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: palette.background,
       body: SafeArea(
         child: Column(
           children: [
             _TopBrandHeader(
               statusLabel: state.offlineHeaderStatusLabel,
               isReady: state.isOfflineAiReady,
+              isDarkMode: state.settings.isDarkMode,
+              onToggleTheme: state.toggleThemeMode,
             ),
             Expanded(
               child: IndexedStack(
@@ -49,82 +52,121 @@ class MainShell extends StatelessWidget {
 class _TopBrandHeader extends StatelessWidget {
   final String statusLabel;
   final bool isReady;
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
 
   const _TopBrandHeader({
     required this.statusLabel,
     required this.isReady,
+    required this.isDarkMode,
+    required this.onToggleTheme,
   });
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: const BoxDecoration(
-        color: AppColors.background,
+      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: palette.background,
         border: Border(
-          bottom: BorderSide(color: AppColors.border, width: 1),
+          bottom: BorderSide(color: palette.border, width: 1),
         ),
       ),
       child: Row(
         children: [
-          // Brand Logo
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              gradient: AppColors.primaryGradient,
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.primaryStart.withValues(alpha: 0.35),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
+          // Logo 2: In-app brand wordmark
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.asset(
+              'assets/images/logo_header.png',
+              height: 30,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  gradient: AppColors.primaryGradient,
+                  borderRadius: BorderRadius.circular(8),
                 ),
-              ],
-            ),
-            child: const Icon(
-              Icons.graphic_eq_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-          ),
-          const SizedBox(width: 8),
-          // App Name + arm64-v8a pill (never truncates on mobile)
-          const Text(
-            'KhmerDub AI',
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-              letterSpacing: -0.2,
+                child: const Icon(
+                  Icons.graphic_eq_rounded,
+                  color: Colors.white,
+                  size: 16,
+                ),
+              ),
             ),
           ),
           const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: AppColors.primaryStart.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: AppColors.primaryStart.withValues(alpha: 0.45),
+          // App Name + arm64-v8a pill (compact, never truncates)
+          Flexible(
+            flex: 0,
+            child: Text(
+              'KhmerDub AI',
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: palette.textPrimary,
+                letterSpacing: -0.2,
               ),
             ),
-            child: const Text(
+          ),
+          const SizedBox(width: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: AppColors.primaryStart.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: AppColors.primaryStart.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Text(
               'arm64-v8a',
               style: TextStyle(
-                fontSize: 9.5,
+                fontSize: 8.5,
                 fontWeight: FontWeight.w600,
-                color: Color(0xFFC4B5FD),
+                color: isDarkMode
+                    ? const Color(0xFFC4B5FD)
+                    : AppColors.primaryStart,
                 height: 1.2,
               ),
             ),
           ),
           const Spacer(),
+          // 1-tap Light / Dark Mode Toggle
+          Tooltip(
+            message: isDarkMode ? 'ប្តូរទៅពណ៌ស (Light)' : 'ប្តូរទៅពណ៌ខ្មៅ (Dark)',
+            child: InkWell(
+              onTap: onToggleTheme,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: palette.cardSurface,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: palette.border),
+                ),
+                child: Icon(
+                  isDarkMode
+                      ? Icons.light_mode_rounded
+                      : Icons.dark_mode_rounded,
+                  size: 15,
+                  color: isDarkMode
+                      ? const Color(0xFFFBBF24)
+                      : AppColors.primaryStart,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
           // Offline AI Ready Status Pill
           Flexible(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               decoration: BoxDecoration(
                 color: AppColors.success.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(999),
@@ -136,27 +178,30 @@ class _TopBrandHeader extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 6,
-                    height: 6,
+                    width: 5.5,
+                    height: 5.5,
                     decoration: BoxDecoration(
                       color: isReady ? AppColors.success : AppColors.warning,
                       shape: BoxShape.circle,
                       boxShadow: [
                         BoxShadow(
-                          color: AppColors.success.withValues(alpha: 0.7),
-                          blurRadius: 6,
+                          color: (isReady
+                                  ? AppColors.success
+                                  : AppColors.warning)
+                              .withValues(alpha: 0.65),
+                          blurRadius: 5,
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 4),
                   Flexible(
                     child: Text(
                       statusLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w600,
                         color: AppColors.success,
                         height: 1.2,
@@ -208,17 +253,19 @@ class _OneHandedBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+
     return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.cardSurface,
+      decoration: BoxDecoration(
+        color: palette.cardSurface,
         border: Border(
-          top: BorderSide(color: AppColors.border, width: 1),
+          top: BorderSide(color: palette.border, width: 1),
         ),
       ),
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
           child: Row(
             children: List.generate(_items.length, (idx) {
               final item = _items[idx];
@@ -226,39 +273,39 @@ class _OneHandedBottomNav extends StatelessWidget {
               return Expanded(
                 child: InkWell(
                   onTap: () => onTap(idx),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(11),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(vertical: 5),
                     decoration: BoxDecoration(
                       color: selected
-                          ? AppColors.primaryStart.withValues(alpha: 0.16)
+                          ? AppColors.primaryStart.withValues(alpha: 0.14)
                           : Colors.transparent,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           selected ? item.activeIcon : item.icon,
-                          size: 22,
+                          size: 19,
                           color: selected
-                              ? const Color(0xFFA78BFA)
-                              : AppColors.textSecondary,
+                              ? AppColors.primaryStart
+                              : palette.textSecondary,
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 2),
                         Text(
                           item.label,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 10.5,
                             fontWeight:
                                 selected ? FontWeight.w700 : FontWeight.w500,
                             color: selected
-                                ? AppColors.textPrimary
-                                : AppColors.textSecondary,
-                            height: 1.25,
+                                ? palette.textPrimary
+                                : palette.textSecondary,
+                            height: 1.2,
                           ),
                         ),
                       ],

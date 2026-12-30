@@ -382,29 +382,36 @@ class GeminiService {
     int endFrame = (localEndMs ~/ fm).clamp(startFrame, n - 1);
 
     // 1. STRICT LIP-ONSET ALIGNMENT (NEVER start before the character's mouth opens!):
-    // Require 2 consecutive voiced frames >= thresh so ambient clicks/breaths never pull start early.
+    // Require 3 consecutive voiced frames so ambient clicks, breaths, or music transients
+    // never pull subtitle highlight or Khmer TTS audio early.
     bool isConfirmedOnset(int f) =>
         f < n &&
         rms[f] >= thresh &&
-        (f + 1 >= n || rms[f + 1] >= stayThresh);
+        (f + 1 >= n || rms[f + 1] >= stayThresh) &&
+        (f + 2 >= n || rms[f + 2] >= stayThresh);
 
     if (!isConfirmedOnset(startFrame)) {
       // Currently in leading silence/breath -> advance forward to the EXACT spoken onset frame!
       final maxFwd = math.min(
         n - 1,
-        math.min(startFrame + 55, math.max(startFrame, endFrame - 20)),
+        math.min(startFrame + 65, math.max(startFrame, endFrame - 18)),
       );
       for (int f = startFrame; f <= maxFwd; f++) {
         if (isConfirmedOnset(f)) {
-          startFrame = f; // Strict 0ms early pull: voice NEVER speaks before lips open!
+          // If the onset frame is borderline (under 1.35x threshold), add a tiny +20ms
+          // lip-lock guard so the Khmer voice never enters before the lips visibly open.
+          final isBorderline = rms[f] < thresh * 1.35;
+          startFrame = isBorderline ? math.min(maxFwd, f + 2) : f;
           break;
         }
       }
     } else {
-      // Already mid-word -> rewind only while energy is strictly strong speech (never into quiet lead-in).
-      final minBack = math.max(0, startFrame - 35);
+      // Already mid-word -> only rewind while energy is very strong clear speech
+      // (never pull back into quiet breath or pre-speech room tone).
+      final minBack = math.max(0, startFrame - 20);
+      final strongSpeechThresh = thresh * 1.25;
       int f = startFrame;
-      while (f > minBack && rms[f - 1] >= thresh) {
+      while (f > minBack && rms[f - 1] >= strongSpeechThresh) {
         f--;
       }
       startFrame = f;

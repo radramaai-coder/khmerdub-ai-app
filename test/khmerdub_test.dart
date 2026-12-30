@@ -1343,4 +1343,65 @@ void main() {
       expect(find.text('Auto-Switch Key'), findsOneWidget);
     });
   });
+
+  group('v2.5.0 Theme, Onset Lock & Sync Guards', () {
+    test('AppSettings.isDarkMode persists cleanly and defaults to true', () {
+      const defaults = AppSettings();
+      expect(defaults.isDarkMode, isTrue);
+      final light = defaults.copyWith(isDarkMode: false);
+      final restored = AppSettings.fromJson(light.toJson());
+      expect(restored.isDarkMode, isFalse);
+    });
+
+    test('EditorScreen never highlights or speaks before segment startMs', () {
+      const segs = [
+        SrtSegment(
+          id: 's1',
+          index: 1,
+          startMs: 1800,
+          endMs: 3200,
+          originalText: '你好',
+          khmerText: 'សួស្តី',
+        ),
+      ];
+      expect(EditorScreen.findActiveSegmentIndex(segs, 0), equals(-1));
+      expect(EditorScreen.findActiveSegmentIndex(segs, 1799), equals(-1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 1799), equals(-1));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 1800), equals(0));
+      expect(EditorScreen.findSpokenSegmentIndex(segs, 3201), equals(-1));
+    });
+
+    test('snapRangeToSpeechEnvelope requires 3 consecutive voiced frames and ignores 1-frame click', () {
+      const sr = 16000;
+      const totalSec = 3;
+      final pcm = ByteData(totalSec * sr * 2);
+      // 1-frame click (10ms = 160 samples) at 0.30s must NOT trigger early onset
+      for (int i = (0.30 * sr).round(); i < (0.31 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.6 * math.sin(2 * math.pi * 500 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      // Real sustained speech starts at 0.60s and ends at 1.50s
+      for (int i = (0.60 * sr).round(); i < (1.50 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.45 * math.sin(2 * math.pi * 220 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      final wav = GeminiService.buildWavBytes(pcm.buffer.asUint8List());
+      final env = GeminiService.computeSpeechEnvelope10ms(wav);
+      final (snappedStart, snappedEnd) = GeminiService.snapRangeToSpeechEnvelope(
+        envelope: env,
+        localStartMs: 250,
+        localEndMs: 1500,
+        maxDurationMs: totalSec * 1000,
+      );
+      expect(snappedStart, greaterThanOrEqualTo(590));
+      expect(snappedStart, lessThanOrEqualTo(660));
+      expect(snappedEnd, greaterThanOrEqualTo(1480));
+    });
+  });
 }

@@ -1447,46 +1447,125 @@ class _EditorScreenState extends State<EditorScreen>
 
                     const SizedBox(height: 12),
 
-                    // SRT List Header
+                    // SRT List Header + Global Timing Nudge (-0.1s / +0.1s)
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'បញ្ជីអក្សររត់ SRT (${project.segments.length} ឃ្លាខ្លី)',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
+                        Expanded(
+                          child: Text(
+                            'អក្សររត់ SRT (${project.segments.length} ឃ្លា)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppPalette.of(context).textPrimary,
+                            ),
                           ),
                         ),
+                        if (project.segments.isNotEmpty) ...[
+                          InkWell(
+                            onTap: () {
+                              state.shiftAllSegmentsTiming(-100);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'រំកិលអក្សរ & សំឡេងមកមុខ -0.1s',
+                                  ),
+                                  duration: Duration(milliseconds: 1100),
+                                ),
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppPalette.of(context).cardSurface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: AppPalette.of(context).border,
+                                ),
+                              ),
+                              child: Text(
+                                '-0.1s',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppPalette.of(context).textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            onTap: () {
+                              state.shiftAllSegmentsTiming(100);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'រំកិលអក្សរ & សំឡេងទៅក្រោយ +0.1s',
+                                  ),
+                                  duration: Duration(milliseconds: 1100),
+                                ),
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppPalette.of(context).cardSurface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: AppPalette.of(context).border,
+                                ),
+                              ),
+                              child: Text(
+                                '+0.1s',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppPalette.of(context).textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
+                            horizontal: 7,
                             vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.cardSurface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppColors.border),
+                            color: AppPalette.of(context).cardSurface,
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(
+                              color: AppPalette.of(context).border,
+                            ),
                           ),
                           child: Text(
                             _activeSegmentIndex >= 0
-                                ? 'ឃ្លាសកម្ម #${_activeSegmentIndex + 1}'
-                                : '1–3s/ឃ្លា • តែសំឡេងនិយាយ',
+                                ? '#${_activeSegmentIndex + 1}'
+                                : '1–3s',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 10,
                               fontWeight: _activeSegmentIndex >= 0
                                   ? FontWeight.w700
                                   : FontWeight.w500,
                               color: _activeSegmentIndex >= 0
-                                  ? const Color(0xFFC4B5FD)
-                                  : AppColors.textSecondary,
+                                  ? AppColors.primaryStart
+                                  : AppPalette.of(context).textSecondary,
                             ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                   ],
                 );
               }
@@ -1554,7 +1633,27 @@ class _EditorScreenState extends State<EditorScreen>
                     onSplitTap: (seg.endMs - seg.startMs) >= 900
                         ? () => state.splitSegmentInHalf(seg.id)
                         : null,
-                    onDeleteTap: () => state.deleteSegment(seg.id),
+                    onDeleteTap: () {
+                      final removed = state.deleteSegmentWithUndo(seg.id);
+                      if (removed == null || !context.mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text('បានលុបឃ្លា #${removed.segment.index}'),
+                            action: SnackBarAction(
+                              label: 'មិនលុបវិញ',
+                              textColor: AppColors.primaryStart,
+                              onPressed: () {
+                                state.restoreDeletedSegment(
+                                  removed.segment,
+                                  removed.index,
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                    },
                     onRetryTap: seg.errorMessage != null
                         ? () async {
                             try {
@@ -1732,6 +1831,58 @@ class _VideoPlayerCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                      // Strictly lip-synced live Khmer subtitle overlay:
+                      // NEVER appears before seg.startMs and hides immediately after seg.endMs.
+                      Builder(
+                        builder: (context) {
+                          final spokenIdx = EditorScreen.findSpokenSegmentIndex(
+                            project.segments,
+                            displayMs,
+                          );
+                          if (spokenIdx < 0) return const SizedBox.shrink();
+                          final activeSeg = project.segments[spokenIdx];
+                          final caption = activeSeg.khmerText.trim().isNotEmpty
+                              ? activeSeg.khmerText.trim()
+                              : activeSeg.originalText.trim();
+                          if (caption.isEmpty) return const SizedBox.shrink();
+                          return Positioned(
+                            left: 10,
+                            right: 10,
+                            bottom: 8,
+                            child: IgnorePointer(
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.72),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: AppColors.primaryStart
+                                          .withValues(alpha: 0.55),
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    caption,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       if (initialized)
                         GestureDetector(
                           onTap: () {

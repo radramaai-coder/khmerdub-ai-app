@@ -80,9 +80,38 @@ class SettingsScreen extends StatelessWidget {
     final state = context.watch<AppState>();
     final settings = state.settings;
 
+    final palette = AppPalette.of(context);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
       children: [
+        // 0. Theme Mode (Light / Dark)
+        _SettingsSectionCard(
+          icon: settings.isDarkMode
+              ? Icons.dark_mode_rounded
+              : Icons.light_mode_rounded,
+          title: 'រូបរាងកម្មវិធី (Dark / Light Mode)',
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  settings.isDarkMode
+                      ? 'ពណ៌ខ្មៅ (Dark Mode) • ងាយស្រួលមើលពេលយប់'
+                      : 'ពណ៌ស (Light Mode) • ច្បាស់ស្រឡះពេលថ្ងៃ',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: palette.textSecondary,
+                  ),
+                ),
+              ),
+              Switch(
+                value: settings.isDarkMode,
+                onChanged: state.setDarkMode,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
         // 1. Transcribe Engine (Sherpa-ONNX Offline vs Gemini AI Online)
         _SettingsSectionCard(
           icon: Icons.mic_rounded,
@@ -729,33 +758,34 @@ class _SettingsSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppColors.cardSurface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.border),
+        color: palette.cardSurface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, color: const Color(0xFFA78BFA), size: 19),
-              const SizedBox(width: 8),
+              Icon(icon, color: AppColors.primaryStart, size: 17),
+              const SizedBox(width: 7),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
-                    fontSize: 15,
+                  style: TextStyle(
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: palette.textPrimary,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 9),
           child,
         ],
       ),

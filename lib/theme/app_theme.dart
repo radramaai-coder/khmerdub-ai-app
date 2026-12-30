@@ -14,11 +14,68 @@ class AppColors {
   static const Color textSecondary = Color(0xFF94A3B8);
   static const Color textMuted = Color(0xFF64748B);
 
+  // Light palette counterparts
+  static const Color lightBackground = Color(0xFFF4F6FB);
+  static const Color lightCardSurface = Color(0xFFFFFFFF);
+  static const Color lightCardSurfaceElevated = Color(0xFFEEF2FF);
+  static const Color lightBorder = Color(0xFFD8E0EE);
+  static const Color lightTextPrimary = Color(0xFF0F172A);
+  static const Color lightTextSecondary = Color(0xFF475569);
+  static const Color lightTextMuted = Color(0xFF64748B);
+
   static const LinearGradient primaryGradient = LinearGradient(
     colors: [primaryStart, primaryEnd],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
+}
+
+class AppPalette {
+  final bool isDark;
+  final Color background;
+  final Color cardSurface;
+  final Color cardSurfaceElevated;
+  final Color border;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color textMuted;
+
+  const AppPalette({
+    required this.isDark,
+    required this.background,
+    required this.cardSurface,
+    required this.cardSurfaceElevated,
+    required this.border,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.textMuted,
+  });
+
+  static const AppPalette dark = AppPalette(
+    isDark: true,
+    background: AppColors.background,
+    cardSurface: AppColors.cardSurface,
+    cardSurfaceElevated: AppColors.cardSurfaceElevated,
+    border: AppColors.border,
+    textPrimary: AppColors.textPrimary,
+    textSecondary: AppColors.textSecondary,
+    textMuted: AppColors.textMuted,
+  );
+
+  static const AppPalette light = AppPalette(
+    isDark: false,
+    background: AppColors.lightBackground,
+    cardSurface: AppColors.lightCardSurface,
+    cardSurfaceElevated: AppColors.lightCardSurfaceElevated,
+    border: AppColors.lightBorder,
+    textPrimary: AppColors.lightTextPrimary,
+    textSecondary: AppColors.lightTextSecondary,
+    textMuted: AppColors.lightTextMuted,
+  );
+
+  static AppPalette of(BuildContext context) {
+    return Theme.of(context).brightness == Brightness.dark ? dark : light;
+  }
 }
 
 class AppTheme {
@@ -29,125 +86,157 @@ class AppTheme {
     'sans-serif',
   ];
 
-  static ThemeData get darkTheme {
-    final baseTextTheme = ThemeData.dark().textTheme.apply(
-          fontFamily: khmerFontFamily,
-          fontFamilyFallback: fontFallbacks,
-          bodyColor: AppColors.textPrimary,
-          displayColor: AppColors.textPrimary,
-        );
+  static ThemeData get darkTheme => buildDarkTheme();
+  static ThemeData get lightTheme => buildLightTheme();
+
+  static ThemeData buildDarkTheme() {
+    return _buildTheme(palette: AppPalette.dark, brightness: Brightness.dark);
+  }
+
+  static ThemeData buildLightTheme() {
+    return _buildTheme(palette: AppPalette.light, brightness: Brightness.light);
+  }
+
+  static ThemeData _buildTheme({
+    required AppPalette palette,
+    required Brightness brightness,
+  }) {
+    final base = brightness == Brightness.dark
+        ? ThemeData.dark().textTheme
+        : ThemeData.light().textTheme;
+    final baseTextTheme = base.apply(
+      fontFamily: khmerFontFamily,
+      fontFamilyFallback: fontFallbacks,
+      bodyColor: palette.textPrimary,
+      displayColor: palette.textPrimary,
+    );
 
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
+      brightness: brightness,
       fontFamily: khmerFontFamily,
-      scaffoldBackgroundColor: AppColors.background,
-      colorScheme: const ColorScheme.dark(
-        primary: AppColors.primaryStart,
-        secondary: AppColors.primaryEnd,
-        surface: AppColors.cardSurface,
-        error: AppColors.danger,
-        onPrimary: Colors.white,
-        onSecondary: Colors.white,
-        onSurface: AppColors.textPrimary,
-        outline: AppColors.border,
-      ),
+      scaffoldBackgroundColor: palette.background,
+      colorScheme: (brightness == Brightness.dark
+              ? const ColorScheme.dark(
+                  primary: AppColors.primaryStart,
+                  secondary: AppColors.primaryEnd,
+                  surface: AppColors.cardSurface,
+                  error: AppColors.danger,
+                  onPrimary: Colors.white,
+                  onSecondary: Colors.white,
+                  onSurface: AppColors.textPrimary,
+                  outline: AppColors.border,
+                )
+              : const ColorScheme.light(
+                  primary: AppColors.primaryStart,
+                  secondary: AppColors.primaryEnd,
+                  surface: AppColors.lightCardSurface,
+                  error: AppColors.danger,
+                  onPrimary: Colors.white,
+                  onSecondary: Colors.white,
+                  onSurface: AppColors.lightTextPrimary,
+                  outline: AppColors.lightBorder,
+                )),
       textTheme: baseTextTheme.copyWith(
         titleLarge: baseTextTheme.titleLarge?.copyWith(
-          fontSize: 20,
+          fontSize: 17.5,
           fontWeight: FontWeight.w700,
-          height: 1.4,
+          height: 1.32,
+          color: palette.textPrimary,
         ),
         titleMedium: baseTextTheme.titleMedium?.copyWith(
-          fontSize: 16,
+          fontSize: 14.5,
           fontWeight: FontWeight.w600,
-          height: 1.45,
+          height: 1.35,
+          color: palette.textPrimary,
         ),
         bodyLarge: baseTextTheme.bodyLarge?.copyWith(
-          fontSize: 15,
-          height: 1.5,
+          fontSize: 13.5,
+          height: 1.4,
+          color: palette.textPrimary,
         ),
         bodyMedium: baseTextTheme.bodyMedium?.copyWith(
-          fontSize: 13.5,
-          height: 1.5,
-          color: AppColors.textPrimary,
+          fontSize: 12.5,
+          height: 1.4,
+          color: palette.textPrimary,
         ),
         bodySmall: baseTextTheme.bodySmall?.copyWith(
-          fontSize: 12,
-          height: 1.45,
-          color: AppColors.textSecondary,
+          fontSize: 11,
+          height: 1.38,
+          color: palette.textSecondary,
         ),
       ),
       cardTheme: CardThemeData(
-        color: AppColors.cardSurface,
+        color: palette.cardSurface,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: AppColors.border, width: 1),
+          borderRadius: BorderRadius.circular(13),
+          side: BorderSide(color: palette.border, width: 1),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: AppColors.background,
+        fillColor: palette.background,
+        isDense: true,
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 12,
+          horizontal: 11,
+          vertical: 9,
         ),
-        hintStyle: const TextStyle(
-          color: AppColors.textMuted,
-          fontSize: 13.5,
-          height: 1.45,
+        hintStyle: TextStyle(
+          color: palette.textMuted,
+          fontSize: 12.5,
+          height: 1.4,
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.border),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: palette.border),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.border),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: palette.border),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: AppColors.primaryStart, width: 1.5),
         ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) return Colors.white;
-          return AppColors.textSecondary;
+          return palette.textSecondary;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return AppColors.primaryStart;
           }
-          return AppColors.border;
+          return palette.border;
         }),
         trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: AppColors.primaryStart,
-        inactiveTrackColor: AppColors.border,
-        thumbColor: Colors.white,
+        inactiveTrackColor: palette.border,
+        thumbColor: palette.isDark ? Colors.white : AppColors.primaryStart,
         overlayColor: AppColors.primaryStart.withValues(alpha: 0.2),
-        trackHeight: 4,
+        trackHeight: 3.5,
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppColors.cardSurfaceElevated,
-        contentTextStyle: const TextStyle(
+        backgroundColor: palette.cardSurfaceElevated,
+        contentTextStyle: TextStyle(
           fontFamily: khmerFontFamily,
-          color: AppColors.textPrimary,
-          fontSize: 13.5,
-          height: 1.4,
+          color: palette.textPrimary,
+          fontSize: 12.5,
+          height: 1.35,
         ),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: AppColors.border),
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: palette.border),
         ),
       ),
-      dividerTheme: const DividerThemeData(
-        color: AppColors.border,
+      dividerTheme: DividerThemeData(
+        color: palette.border,
         thickness: 1,
       ),
     );
@@ -164,8 +253,8 @@ class GradientButton extends StatelessWidget {
     super.key,
     required this.onPressed,
     required this.child,
-    this.height = 50,
-    this.borderRadius = 14,
+    this.height = 42,
+    this.borderRadius = 11,
   });
 
   @override
@@ -181,9 +270,9 @@ class GradientButton extends StatelessWidget {
           boxShadow: enabled
               ? [
                   BoxShadow(
-                    color: AppColors.primaryStart.withValues(alpha: 0.35),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
+                    color: AppColors.primaryStart.withValues(alpha: 0.30),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
                   ),
                 ]
               : null,

@@ -73,7 +73,7 @@ class BatchScreen extends StatelessWidget {
     final failedEpisodes = state.failedBatchEpisodes;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
       children: [
         // Red Summary Alert Banner listing all failed episodes + 1-tap Retry Failed
         if (failedEpisodes.isNotEmpty) ...[

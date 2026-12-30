@@ -1321,6 +1321,82 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// Toggles between Dark and Light mode and persists the user's preference.
+  void toggleThemeMode() {
+    setDarkMode(!_settings.isDarkMode);
+  }
+
+  /// Explicitly sets Dark (`true`) or Light (`false`) theme mode and persists it.
+  void setDarkMode(bool value) {
+    if (_settings.isDarkMode == value) return;
+    _settings = _settings.copyWith(isDarkMode: value);
+    notifyListeners();
+    unawaited(_persistSettings());
+  }
+
+  /// Shifts all SRT segment timestamps by [deltaMs] (e.g. `-100` or `+100`)
+  /// so users can fine-tune global subtitle & voice lip-sync in one tap.
+  void shiftAllSegmentsTiming(int deltaMs) {
+    final proj = activeProject;
+    if (proj == null || proj.segments.isEmpty || deltaMs == 0) return;
+    final shifted = proj.segments.map((seg) {
+      final duration = (seg.endMs - seg.startMs).clamp(150, 600000);
+      final newStart = (seg.startMs + deltaMs).clamp(0, 86400000);
+      final newEnd = newStart + duration;
+      return seg.copyWith(startMs: newStart, endMs: newEnd);
+    }).toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: shifted,
+        clearPreviewVideoPath: true,
+        checkpoint: proj.checkpoint.copyWith(exportCompleted: false),
+      ),
+    );
+  }
+
+  /// Deletes a single SRT segment card and returns the removed entry & index
+  /// so the UI can offer a 1-tap Undo SnackBar.
+  ({SrtSegment segment, int index})? deleteSegmentWithUndo(String segmentId) {
+    final proj = activeProject;
+    if (proj == null) return null;
+    final idx = proj.segments.indexWhere((s) => s.id == segmentId);
+    if (idx < 0) return null;
+    final removed = proj.segments[idx];
+    deleteSegment(segmentId);
+    return (segment: removed, index: idx);
+  }
+
+  /// Restores a previously deleted SRT segment back to [originalIndex] and
+  /// re-indexes all phrases `1..N`.
+  void restoreDeletedSegment(SrtSegment segment, int originalIndex) {
+    final proj = activeProject;
+    if (proj == null) return;
+    final list = List<SrtSegment>.from(proj.segments);
+    final insertAt = originalIndex.clamp(0, list.length);
+    list.insert(insertAt, segment);
+    final reindexed = List<SrtSegment>.generate(list.length, (i) {
+      return list[i].copyWith(index: i + 1);
+    });
+    final nextCompletedIds = List<String>.from(
+      proj.checkpoint.completedTtsSegmentIds,
+    );
+    if (segment.ttsAudioPath != null &&
+        segment.ttsAudioPath!.isNotEmpty &&
+        !nextCompletedIds.contains(segment.id)) {
+      nextCompletedIds.add(segment.id);
+    }
+    _replaceProject(
+      proj.copyWith(
+        segments: reindexed,
+        clearPreviewVideoPath: true,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
+  }
+
   /// Deletes a single SRT segment card and re-indexes remaining phrases `1..N`.
   void deleteSegment(String segmentId) {
     final proj = activeProject;

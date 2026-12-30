@@ -77,19 +77,19 @@ class _HomeScreenState extends State<HomeScreen> {
     final projects = state.homeRecentProjects;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 22),
       children: [
         // Hero Card: Import Video (Primary Gradient + White CTA button, NO demo button)
         Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             gradient: AppColors.primaryGradient,
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(18),
             boxShadow: [
               BoxShadow(
-                color: AppColors.primaryStart.withValues(alpha: 0.35),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
+                color: AppColors.primaryStart.withValues(alpha: 0.3),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
@@ -99,19 +99,19 @@ class _HomeScreenState extends State<HomeScreen> {
               Row(
                 children: [
                   Container(
-                    width: 48,
-                    height: 48,
+                    width: 40,
+                    height: 40,
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                     child: const Icon(
                       Icons.video_call_rounded,
                       color: Colors.white,
-                      size: 28,
+                      size: 23,
                     ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 10),
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -119,19 +119,19 @@ class _HomeScreenState extends State<HomeScreen> {
                         Text(
                           'នាំចូលវីដេអូ (Import Video)',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 15.5,
                             fontWeight: FontWeight.w700,
                             color: Colors.white,
-                            height: 1.35,
+                            height: 1.3,
                           ),
                         ),
-                        SizedBox(height: 2),
+                        SizedBox(height: 1),
                         Text(
                           'បកប្រែ និងបញ្ចូលសំឡេងខ្មែរ AI ស្វ័យប្រវត្តិ (H.265 → H.264)',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 11.5,
                             color: Color(0xFFE0E7FF),
-                            height: 1.4,
+                            height: 1.35,
                           ),
                         ),
                       ],

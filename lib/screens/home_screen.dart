@@ -127,7 +127,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         SizedBox(height: 1),
                         Text(
-                          'បកប្រែ និងបញ្ចូលសំឡេងខ្មែរ AI ស្វ័យប្រវត្តិ (H.265 → H.264)',
+                          'បកប្រែ និងបញ្ចូលសំឡេងខ្មែរ AI • រក្សាទំហំដើមលឿនបំផុត',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: Color(0xFFE0E7FF),

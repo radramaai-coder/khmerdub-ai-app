@@ -547,7 +547,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               const Divider(height: 20),
               Text(
-                'ទម្រង់ Export ដើម (Auto H.265 → H.264)',
+                'ទម្រង់ Export ដើម (រក្សាទំហំដើម លឿនបំផុត)',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,

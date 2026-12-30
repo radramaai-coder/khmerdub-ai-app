@@ -53,20 +53,23 @@ class VocalRemovalResult {
 /// - **Fast FFmpeg Fallback**: Uses `pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0` to
 ///   cancel center-panned spoken dialogue while preserving stereo music & ambient SFX.
 class VocalRemoverService {
-  /// Core FFmpeg stereo center-voice cancellation filter.
+  /// Core FFmpeg stereo center-voice cancellation filter (100% center cancel).
   static const String fastStereoVocalFilter =
-      'pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0';
+      'pan=stereo|c0=c0-c1|c1=c1-c0';
 
-  /// Builds the FFmpeg audio filter for extracting `no_vocals.wav` (BGM + SFX).
+  /// Builds the FFmpeg audio filter for extracting `no_vocals.wav` (BGM + SFX)
+  /// with maximum original dialogue suppression.
   static String buildFastVocalRemovalFilter({required int audioChannels}) {
     if (audioChannels >= 2) {
-      return '$fastStereoVocalFilter,highpass=f=80,'
-          'equalizer=f=1200:t=q:w=1.1:g=-8,'
-          'equalizer=f=2600:t=q:w=1.3:g=-6';
+      return '$fastStereoVocalFilter,highpass=f=100,'
+          'equalizer=f=1000:t=q:w=1.0:g=-18,'
+          'equalizer=f=2400:t=q:w=1.1:g=-16,'
+          'equalizer=f=3600:t=q:w=1.2:g=-12';
     }
-    // Mono audio cannot use stereo subtraction — apply safe speech-band notch instead.
-    return 'highpass=f=95,equalizer=f=1100:t=q:w=1.2:g=-14,'
-        'equalizer=f=2400:t=q:w=1.4:g=-12';
+    // Mono audio cannot use stereo subtraction — apply aggressive speech-band notch.
+    return 'highpass=f=110,equalizer=f=900:t=q:w=1.0:g=-22,'
+        'equalizer=f=2100:t=q:w=1.1:g=-22,'
+        'equalizer=f=3400:t=q:w=1.2:g=-18';
   }
 
   Future<Directory> getModelDirectory() async {
@@ -352,15 +355,15 @@ class VocalRemoverService {
       midEnv += envAlpha * (midHigh.abs() - midEnv);
       sideEnv += envAlpha * (side.abs() - sideEnv);
       final ratio = midEnv / (sideEnv + 1e-4);
-      final double midGain = ratio > 1.65
-          ? 0.03
-          : ratio > 1.05
-              ? 0.09
-              : 0.22;
+      final double midGain = ratio > 1.35
+          ? 0.0
+          : ratio > 0.90
+              ? 0.02
+              : 0.08;
 
       final cleanMid = midLp + (midHigh * midGain);
-      final outL = ((cleanMid + side * 1.18) * 32767.0).round().clamp(-32768, 32767);
-      final outR = ((cleanMid - side * 1.18) * 32767.0).round().clamp(-32768, 32767);
+      final outL = ((cleanMid + side * 1.22) * 32767.0).round().clamp(-32768, 32767);
+      final outR = ((cleanMid - side * 1.22) * 32767.0).round().clamp(-32768, 32767);
 
       bd.setInt16(off, outL, Endian.little);
       bd.setInt16(off + 2, outR, Endian.little);

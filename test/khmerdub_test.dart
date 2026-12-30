@@ -214,19 +214,36 @@ void main() {
       expect(restored.backgroundAudioVolume, closeTo(0.45, 0.001));
     });
 
-    test('forces H.265/HEVC to libx264 ultrafast fastdecode -threads 0 without scaling', () {
+    test('v2.8.0 keeps Original Resolution as instant -c:v copy even for H.265/HEVC (no forced H.264 conversion)', () {
       final args = FfmpegService.buildVideoCodecArgs(
         format: ExportFormat.original,
         isSourceHevc: true,
       );
-      expect(args, contains('-c:v libx264'));
-      expect(args, contains('-preset ultrafast'));
-      expect(args, contains('-tune fastdecode'));
-      expect(args, contains('-crf 24'));
-      expect(args, contains('-threads 0'));
-      expect(args, contains('-pix_fmt yuv420p'));
-      expect(args, isNot(contains('-vf')));
-      expect(args, isNot(contains('-c:v copy')));
+      expect(args, equals('-c:v copy'));
+
+      final overlayArgs = FfmpegService.buildVideoCodecArgs(
+        format: ExportFormat.original,
+        isSourceHevc: true,
+        forceReencodeForOverlay: true,
+      );
+      expect(overlayArgs, contains('-c:v libx264'));
+      expect(overlayArgs, contains('-preset ultrafast'));
+      expect(overlayArgs, contains('-pix_fmt yuv420p'));
+      expect(overlayArgs, isNot(contains('-c:v copy')));
+
+      final blurFilter = FfmpegService.buildVideoOverlayFilter(
+        const VideoOverlaySettings(
+          blurBarEnabled: true,
+          blurBarY: 0.78,
+          blurBarHeight: 0.13,
+          blurBarStrength: 14,
+          videoBrightness: 0.1,
+        ),
+      );
+      expect(blurFilter, isNotNull);
+      expect(blurFilter, contains('boxblur='));
+      expect(blurFilter, contains('eq=brightness='));
+      expect(blurFilter, endsWith('[vout]'));
     });
 
     test('copies H.264 stream directly (zero-copy) on Original Resolution', () {
@@ -266,14 +283,14 @@ void main() {
       );
     });
 
-    test('decideMergeStrategy uses ultrafast no-scale H.264 when any video is H.265', () {
+    test('v2.8.0 decideMergeStrategy uses instant -c copy for matching dimensions even if H.265', () {
       const probes = [
         VideoProbeInfo(codec: 'hevc', width: 1080, height: 1920, durationMs: 5000),
         VideoProbeInfo(codec: 'h264', width: 1080, height: 1920, durationMs: 6000),
       ];
       expect(
         FfmpegService.decideMergeStrategy(probes, MergeResolutionMode.original),
-        equals(MergeStrategy.originalTranscodeNoScale),
+        equals(MergeStrategy.instantCopy),
       );
     });
   });
@@ -903,6 +920,7 @@ void main() {
         sourceWidth: 1080,
         sourceHeight: 1920,
         useHardwareMediaCodec: true,
+        forceReencodeForOverlay: true,
       );
       expect(hwArgs, contains('-c:v h264_mediacodec'));
       // Software 720p downscale uses fast_bilinear + zero-latency x264-params
@@ -1230,17 +1248,17 @@ void main() {
   });
 
   group('VocalRemoverService & 3 Original Audio Modes (v2.4.0)', () {
-    test('uses pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0 for Fast FFmpeg fallback and safe mono notch', () {
+    test('v2.8.0 uses 100% center cancel pan=stereo|c0=c0-c1|c1=c1-c0 for Fast FFmpeg fallback and aggressive mono notch', () {
       expect(
         VocalRemoverService.fastStereoVocalFilter,
-        equals('pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0'),
+        equals('pan=stereo|c0=c0-c1|c1=c1-c0'),
       );
       final stereo = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 2);
-      expect(stereo, contains('pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0'));
+      expect(stereo, contains('pan=stereo|c0=c0-c1|c1=c1-c0'));
 
       final mono = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 1);
       expect(mono, isNot(contains('pan=stereo')));
-      expect(mono, contains('equalizer=f=1100'));
+      expect(mono, contains('equalizer=f=900'));
     });
 
     test('suppressCenterVocalSample removes center dialogue while keeping stereo side BGM intact', () {

@@ -1679,6 +1679,7 @@ class AppState extends ChangeNotifier {
           audioMode: workingProj.originalAudioMode,
           noVocalsWavPath: workingProj.checkpoint.noVocalsWavPath,
           backgroundAudioVolume: _settings.backgroundAudioVolume,
+          videoOverlay: _settings.videoOverlay,
           isCancelled: () => _editorCancelRequested,
           onProgress: (p, status) {
             if (_editorCancelRequested) return;
@@ -2110,6 +2111,7 @@ class AppState extends ChangeNotifier {
                   audioMode: batchAudioMode,
                   noVocalsWavPath: project.checkpoint.noVocalsWavPath,
                   backgroundAudioVolume: _settings.backgroundAudioVolume,
+                  videoOverlay: _settings.videoOverlay,
                   isCancelled: () => _batchCancelRequested,
                   onProgress: (p, status) {
                     if (_batchCancelRequested) return;

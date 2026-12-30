@@ -867,8 +867,12 @@ class _EditorScreenState extends State<EditorScreen>
                           ),
                           Switch(
                             value: overlay.blurBarEnabled,
-                            onChanged: (v) =>
-                                update(overlay.copyWith(blurBarEnabled: v)),
+                            onChanged: (v) => update(
+                              overlay.copyWith(
+                                blurBarEnabled: v,
+                                showSubtitles: v ? false : overlay.showSubtitles,
+                              ),
+                            ),
                           ),
                         ],
                       ),

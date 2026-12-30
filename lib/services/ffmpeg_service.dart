@@ -11,6 +11,7 @@ import 'package:ffmpeg_kit_flutter_new_min_gpl/return_code.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/app_settings.dart';
 import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
@@ -346,6 +347,36 @@ class FfmpegService {
   /// - When transcoding is needed (H.265 → H.264 or downscaling), uses `-sws_flags
   ///   fast_bilinear` + ARM64 turbo zero-latency `libx264` (or Android hardware
   ///   `h264_mediacodec` when [useHardwareMediaCodec] is true).
+  /// Builds an FFmpeg video filter chain (`[vout]`) to bake live **Video Color Grading**
+  /// (`eq=brightness=...:contrast=...:saturation=...`) and the **Blur Bar**
+  /// (`crop` + `boxblur` + `overlay`) permanently into the exported video while
+  /// preserving exact original resolution (`iw × ih`).
+  static String? buildVideoOverlayFilter(VideoOverlaySettings? overlay) {
+    if (overlay == null) return null;
+    final hasColor = overlay.hasColorAdjustments;
+    final hasBlur = overlay.blurBarEnabled;
+    if (!hasColor && !hasBlur) return null;
+
+    final eqFilter = hasColor
+        ? 'eq=brightness=${overlay.videoBrightness.toStringAsFixed(3)}'
+            ':contrast=${overlay.videoContrast.toStringAsFixed(3)}'
+            ':saturation=${overlay.videoSaturation.toStringAsFixed(3)}'
+        : null;
+
+    if (!hasBlur) {
+      return '[0:v:0]$eqFilter[vout]';
+    }
+
+    final yFrac = overlay.blurBarY.clamp(0.0, 0.90).toStringAsFixed(4);
+    final hFrac = overlay.blurBarHeight.clamp(0.05, 0.28).toStringAsFixed(4);
+    final radius = overlay.blurBarStrength.round().clamp(4, 24);
+    final prep = eqFilter != null ? '[0:v:0]$eqFilter,split[vmain][vbsrc]' : '[0:v:0]split[vmain][vbsrc]';
+    return '$prep;'
+        '[vbsrc]crop=iw:max(4\\,trunc(ih*$hFrac/2)*2):0:trunc(ih*$yFrac/2)*2,'
+        'boxblur=luma_radius=$radius:luma_power=2:chroma_radius=${math.max(2, radius ~/ 2)}:chroma_power=2[vblur];'
+        '[vmain][vblur]overlay=0:trunc(ih*$yFrac/2)*2[vout]';
+  }
+
   static String buildVideoCodecArgs({
     required ExportFormat format,
     required bool isSourceHevc,
@@ -353,6 +384,7 @@ class FfmpegService {
     int? sourceWidth,
     int? sourceHeight,
     bool useHardwareMediaCodec = false,
+    bool forceReencodeForOverlay = false,
   }) {
     final bool hasDims =
         sourceWidth != null && sourceHeight != null && sourceWidth > 0 && sourceHeight > 0;
@@ -368,22 +400,29 @@ class FfmpegService {
 
     switch (format) {
       case ExportFormat.hd1080:
-        if (!isSourceHevc && isSourceH264 && hasDims && shortSide <= 1080 && longSide <= 1920) {
+        if (!forceReencodeForOverlay &&
+            hasDims &&
+            shortSide <= 1080 &&
+            longSide <= 1920) {
           return '-c:v copy';
         }
         return '-vf "scale=-2:1080:force_original_aspect_ratio=decrease:flags=fast_bilinear,'
             'pad=ceil(iw/2)*2:ceil(ih/2)*2" $encoderArgs';
       case ExportFormat.hd720:
-        if (!isSourceHevc && isSourceH264 && hasDims && shortSide <= 720 && longSide <= 1280) {
+        if (!forceReencodeForOverlay &&
+            hasDims &&
+            shortSide <= 720 &&
+            longSide <= 1280) {
           return '-c:v copy';
         }
         return '-vf "scale=-2:720:force_original_aspect_ratio=decrease:flags=fast_bilinear,'
             'pad=ceil(iw/2)*2:ceil(ih/2)*2" $encoderArgs';
       case ExportFormat.original:
-        if (isSourceHevc) {
-          // Auto-convert H.265 -> H.264 turbo while keeping exact original resolution (no -vf scale).
+        if (forceReencodeForOverlay) {
+          // Only re-encode when Blur Bar or Video Color Grading must be burned in.
           return encoderArgs;
         }
+        // NEVER force H.265 -> H.264 conversion: always stream-copy original codec & size!
         return '-c:v copy';
       case ExportFormat.srtOnly:
         return '';
@@ -443,13 +482,9 @@ class FfmpegService {
     final allSameDimensions = probes.every(
       (p) => p.width == firstW && p.height == firstH && p.width > 0 && p.height > 0,
     );
-    final allH264 = probes.every((p) => p.isH264 && !p.isHevc);
 
-    if (allSameDimensions && allH264) {
-      return MergeStrategy.instantCopy;
-    }
     if (allSameDimensions) {
-      return MergeStrategy.originalTranscodeNoScale;
+      return MergeStrategy.instantCopy;
     }
     return MergeStrategy.originalTranscodeMatchFirst;
   }
@@ -774,6 +809,7 @@ class FfmpegService {
     OriginalAudioMode? audioMode,
     String? noVocalsWavPath,
     double backgroundAudioVolume = 0.32,
+    VideoOverlaySettings? videoOverlay,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
@@ -791,8 +827,10 @@ class FfmpegService {
             ? project.originalAudioMode
             : OriginalAudioMode.ducking20);
     final hasNoVocals = isValidAudioFile(noVocalsWavPath);
+    final overlayFilter = buildVideoOverlayFilter(videoOverlay);
+    final bool hasOverlay = overlayFilter != null;
 
-    onProgress?.call(0.06, 'កំពុងត្រួតពិនិត្យ Codec វីដេអូ (FFprobe)...');
+    onProgress?.call(0.06, 'កំពុងត្រួតពិនិត្យវីដេអូដើម (FFprobe)...');
     final probe = await probeVideo(project.videoPath);
     _throwIfCancelled(isCancelled);
     final isHevc = probe.isHevc || project.isHevc;
@@ -801,10 +839,10 @@ class FfmpegService {
     final outDir = await _getExportsDirectory();
     final safeName = _sanitizeFileName(p.basenameWithoutExtension(project.title));
     final suffix = format == ExportFormat.hd1080
-        ? '1080p_h264'
+        ? '1080p'
         : format == ExportFormat.hd720
-            ? '720p_h264'
-            : 'orig_h264';
+            ? '720p'
+            : 'orig';
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outPath =
         p.join(outDir.path, '${safeName}_khmer_${suffix}_$timestamp.mp4');
@@ -819,8 +857,9 @@ class FfmpegService {
       isSourceH264: isH264,
       sourceWidth: probe.width,
       sourceHeight: probe.height,
+      forceReencodeForOverlay: hasOverlay,
     );
-    final bool isZeroCopy = swCodecArgs.trim() == '-c:v copy';
+    final bool isZeroCopy = !hasOverlay && swCodecArgs.trim() == '-c:v copy';
 
     final previewPath = project.previewVideoPath;
     final bool previewModeMatches = project.previewAudioMode == null
@@ -833,13 +872,13 @@ class FfmpegService {
         await File(previewPath).exists() &&
         await File(previewPath).length() > 1024;
 
-    // ULTRA-FAST PATH 0 (<0.2s!): If the baked H.264 Preview MP4 already matches
-    // the exact audio mix settings and needs zero video re-encoding, copy it straight!
+    // ULTRA-FAST PATH 0 (<0.2s!): If the baked Preview MP4 matches audio mix
+    // and no Blur Bar / Color Filter needs baking, copy straight out!
     if (isZeroCopy && hasMatchingBakedPreview) {
       _throwIfCancelled(isCancelled);
-      onProgress?.call(0.75, 'ប្រើវីដេអូ H.264 Preview ផ្ទាល់ភ្លាមៗ (មិនបាច់បម្លែង)...');
+      onProgress?.call(0.75, 'ប្រើវីដេអូ Preview ផ្ទាល់ភ្លាមៗ (រក្សាទំហំដើម លឿនបំផុត)...');
       await File(previewPath).copy(outPath);
-      onProgress?.call(1.0, 'នាំចេញវីដេអូ H.264 រួចរាល់ 100%');
+      onProgress?.call(1.0, 'នាំចេញវីដេអូរួចរាល់ 100%');
       return outPath;
     }
 
@@ -853,6 +892,7 @@ class FfmpegService {
             sourceWidth: probe.width,
             sourceHeight: probe.height,
             useHardwareMediaCodec: true,
+            forceReencodeForOverlay: hasOverlay,
           )
         : null;
 
@@ -883,19 +923,22 @@ class FfmpegService {
         const preInput = '-y -nostdin -threads 0';
         const audioOut =
             '-c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
+        final vMap = hasOverlay ? '-map "[vout]"' : '-map 0:v:0';
+        final vPrefix = hasOverlay ? '$overlayFilter;' : '';
+        final vOnlyFilter = hasOverlay ? '-filter_complex "$overlayFilter" ' : '';
 
-        if (hasMatchingBakedPreview) {
+        if (hasMatchingBakedPreview && !hasOverlay) {
           return '$preInput -i ${_quote(previewPath)} -map 0:v:0 -map 0:a:0 '
               '$codecArgs -c:a copy -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
         }
 
         if (!hasDubbedAudio) {
           if (!probe.hasAudio) {
-            return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -an '
+            return '$preInput -i ${_quote(project.videoPath)} $vOnlyFilter$vMap -an '
                 '$codecArgs -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
           } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly && hasNoVocals) {
             return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(noVocalsWavPath!)} '
-                '-map 0:v:0 -map 1:a:0 $codecArgs $audioOut ${_quote(outPath)}';
+                '$vOnlyFilter$vMap -map 1:a:0 $codecArgs $audioOut ${_quote(outPath)}';
           } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly &&
               project.segments.isNotEmpty) {
             final gatedFilter = buildDialogueGatedAudioFilter(
@@ -904,25 +947,25 @@ class FfmpegService {
               backgroundVolume: backgroundAudioVolume,
             );
             return '$preInput -i ${_quote(project.videoPath)} '
-                '-filter_complex "$gatedFilter;[orig]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[origSync]" '
-                '-map 0:v:0 -map "[origSync]" $codecArgs $audioOut ${_quote(outPath)}';
+                '-filter_complex "$vPrefix$gatedFilter;[orig]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[origSync]" '
+                '$vMap -map "[origSync]" $codecArgs $audioOut ${_quote(outPath)}';
           } else {
-            return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -map 0:a:0? '
+            return '$preInput -i ${_quote(project.videoPath)} $vOnlyFilter$vMap -map 0:a:0? '
                 '$codecArgs $audioOut ${_quote(outPath)}';
           }
         } else if (!probe.hasAudio || effectiveMode == OriginalAudioMode.muteAll) {
           // Pure Khmer dubbed voice only (Mute All)!
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18,alimiter=limit=0.95[dub]" '
-              '-map 0:v:0 -map "[dub]" $codecArgs -shortest $audioOut ${_quote(outPath)}';
+              '-filter_complex "$vPrefix[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18,alimiter=limit=0.95[dub]" '
+              '$vMap -map "[dub]" $codecArgs -shortest $audioOut ${_quote(outPath)}';
         } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly && hasNoVocals) {
-          // High-quality AI / Fast FFmpeg no_vocals.wav (BGM + SFX) mixed with Edge TTS
-          // using `amix=normalize=0` + `alimiter` so voice never drops or clips!
+          // Maximum-strength vocal removal: 100% center-canceled no_vocals.wav mixed
+          // with Edge TTS using `amix=normalize=0` + `alimiter` so voice never drops or clips!
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} -i ${_quote(noVocalsWavPath!)} '
-              '-filter_complex "[2:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$bgVolStr[bg];'
+              '-filter_complex "$vPrefix[2:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$bgVolStr[bg];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
               '[bg][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
-              '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
+              '$vMap -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else if (effectiveMode == OriginalAudioMode.removeVocalsOnly) {
           final gatedFilter = buildDialogueGatedAudioFilter(
             project.segments,
@@ -930,11 +973,11 @@ class FfmpegService {
             backgroundVolume: backgroundAudioVolume,
           );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "$gatedFilter;'
+              '-filter_complex "$vPrefix$gatedFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
               '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
-              '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
+              '$vMap -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else {
           // Ducking 20%: original audio drops to 20% while Khmer speaks!
           final duckFilter = buildDucking20Filter(
@@ -942,11 +985,11 @@ class FfmpegService {
             backgroundVolume: math.max(0.20, backgroundAudioVolume),
           );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "$duckFilter;'
+              '-filter_complex "$vPrefix$duckFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
               '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
-              '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
+              '$vMap -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         }
       }
 

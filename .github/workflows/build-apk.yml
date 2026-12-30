@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v2.7.0)
+      - name: Publish APK to GitHub Release (v2.8.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.7.0 >/dev/null 2>&1; then
-            gh release upload v2.7.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v2.8.0 >/dev/null 2>&1; then
+            gh release upload v2.8.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v2.7.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v2.7.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v2.7.0+21: Deeper Vocal Removal (Isolate adaptive Mid-Side down to 0.03 center gain + 2600Hz presence-band cut keeping BGM/SFX crisp), gentle -50ms pre-lead cushion on confirmed 3-frame speech onset to mask opening original voice, natural pitch-preserving atempo cap (1.68x + 260ms gap borrow), and stronger Gender AI anti-flicker context smoothing."
+            gh release create v2.8.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v2.8.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v2.8.0+22: Removed all forced H.265 -> H.264 transcoding for ultra-fast Original Size stream-copy export & merge (-c:v copy), added Blur Bar auto-hide subtitles toggle + permanent FFmpeg boxblur/eq burn-in on Export, and upgraded Vocal Removal to maximum-strength 100% center cancellation (0.0 vocal band gain in Isolate + c0-c1/c1-c0 FFmpeg fallback)."
           fi

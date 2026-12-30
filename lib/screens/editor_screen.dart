@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -9,6 +10,8 @@ import '../models/pipeline_checkpoint.dart';
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
 import '../providers/app_state.dart';
+import '../services/edge_tts_service.dart';
+import '../services/ffmpeg_service.dart';
 import '../theme/app_theme.dart';
 
 class EditorScreen extends StatefulWidget {
@@ -82,6 +85,9 @@ class _EditorScreenState extends State<EditorScreen>
 
   // Live Dubbed Video Preview (Edge TTS + Dialogue-Gated Original Voice Mute)
   final AudioPlayer _previewDubPlayer = AudioPlayer();
+  Timer? _highFreqSyncTimer;
+  int _lastReportedPosMs = 0;
+  DateTime? _lastReportedPosTime;
   bool _previewDubEnabled = true;
   String? _currentPreviewSegmentId;
   int _currentPreviewSegmentEndMs = -1;
@@ -108,6 +114,7 @@ class _EditorScreenState extends State<EditorScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _stopHighFreqSyncTimer();
       _stopPreviewDubAudio();
       final posMs = _videoController?.value.position.inMilliseconds ?? 0;
       if (posMs > 0 && mounted) {
@@ -119,11 +126,43 @@ class _EditorScreenState extends State<EditorScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopHighFreqSyncTimer();
     _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
     _previewDubPlayer.dispose();
     _srtScrollController.dispose();
     super.dispose();
+  }
+
+  void _ensureHighFreqSyncTimer() {
+    if (_highFreqSyncTimer != null) return;
+    // 40ms precision clock eliminates Android VideoPlayer's 300-500ms tick lag!
+    _highFreqSyncTimer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      if (!mounted || _videoController == null || _isScrubbing) return;
+      final val = _videoController!.value;
+      if (!val.isInitialized || !val.isPlaying) {
+        _stopHighFreqSyncTimer();
+        return;
+      }
+      int posMs = val.position.inMilliseconds;
+      // Interpolate smoothly between native ExoPlayer position polls.
+      if (posMs == _lastReportedPosMs && _lastReportedPosTime != null) {
+        final elapsed =
+            DateTime.now().difference(_lastReportedPosTime!).inMilliseconds;
+        posMs = (_lastReportedPosMs + elapsed)
+            .clamp(0, val.duration.inMilliseconds);
+      } else {
+        _lastReportedPosMs = posMs;
+        _lastReportedPosTime = DateTime.now();
+      }
+      _updateActiveSegmentForPosition(posMs, isScrubbing: false);
+      _syncLiveDubPreviewAudio(posMs, isPlaying: true);
+    });
+  }
+
+  void _stopHighFreqSyncTimer() {
+    _highFreqSyncTimer?.cancel();
+    _highFreqSyncTimer = null;
   }
 
   void _stopPreviewDubAudio() {
@@ -149,11 +188,14 @@ class _EditorScreenState extends State<EditorScreen>
     final targetPath = project?.videoPath;
     if (targetPath == _loadedVideoPath) return;
 
+    _stopHighFreqSyncTimer();
     _stopPreviewDubAudio();
     _videoController?.removeListener(_onVideoControllerTick);
     _videoController?.dispose();
     _videoController = null;
     _loadedVideoPath = targetPath;
+    _lastReportedPosMs = 0;
+    _lastReportedPosTime = null;
     _activeSegmentIndex = -1;
     _lastScrolledIndex = -1;
     _wasVideoPlaying = false;
@@ -191,8 +233,16 @@ class _EditorScreenState extends State<EditorScreen>
     final val = _videoController!.value;
     final isPlaying = val.isPlaying;
 
+    if (isPlaying && !_isScrubbing) {
+      _ensureHighFreqSyncTimer();
+    } else if (!isPlaying) {
+      _stopHighFreqSyncTimer();
+    }
+
     if (!_isScrubbing) {
       final posMs = val.position.inMilliseconds;
+      _lastReportedPosMs = posMs;
+      _lastReportedPosTime = DateTime.now();
       _updateActiveSegmentForPosition(posMs, isScrubbing: false);
       _syncLiveDubPreviewAudio(posMs, isPlaying: isPlaying);
       if (posMs > 0) {
@@ -202,10 +252,12 @@ class _EditorScreenState extends State<EditorScreen>
     setState(() {});
   }
 
-  /// Synchronizes real-time Khmer Edge TTS playback AND dialogue-gated 100%
-  /// original voice muting (+1s tail hold after speech ends) before exporting!
+  /// Synchronizes real-time Khmer Edge TTS playback (with 60ms pre-trigger
+  /// lookahead + exact playback-rate alignment matching Export!) AND dialogue-gated
+  /// 100% original voice muting (+1s tail hold after speech ends) before exporting!
   void _syncLiveDubPreviewAudio(int posMs, {required bool isPlaying}) {
-    final project = context.read<AppState>().activeProject;
+    final appState = context.read<AppState>();
+    final project = appState.activeProject;
     if (project == null) return;
 
     if (!isPlaying) {
@@ -219,9 +271,11 @@ class _EditorScreenState extends State<EditorScreen>
     }
 
     _wasVideoPlaying = true;
+    // 60ms pre-trigger lookahead compensates Android MediaPlayer MP3 startup latency!
+    final int triggerPosMs = posMs + 60;
     final spokenIdx = EditorScreen.findSpokenSegmentIndex(
       project.segments,
-      posMs,
+      triggerPosMs,
     );
     final isGatedMutedWindow = EditorScreen.isOriginalAudioMutedAt(
       project.segments,
@@ -267,15 +321,33 @@ class _EditorScreenState extends State<EditorScreen>
         _currentPreviewSegmentEndMs = seg.endMs;
         final path = seg.ttsAudioPath;
         if (path != null && path.isNotEmpty && File(path).existsSync()) {
+          double playbackRate = 1.0;
+          if (appState.settings.alignSpeechSpeedPreservePitch) {
+            final actualMs = seg.ttsDurationMs ??
+                EdgeTtsService.measureMp3FileDurationMs(path);
+            if (actualMs != null && actualMs > 0) {
+              final nextStartMs = (spokenIdx + 1 < project.segments.length)
+                  ? project.segments[spokenIdx + 1].startMs
+                  : null;
+              playbackRate = FfmpegService.computeAlignedAtempoFactor(
+                actualTtsMs: actualMs,
+                segmentStartMs: seg.startMs,
+                segmentDurationMs: seg.durationMs,
+                nextSegmentStartMs: nextStartMs,
+              );
+            }
+          }
           final offsetMs = (posMs - seg.startMs).clamp(0, seg.durationMs);
-          _playDubClipForPreview(path, startOffsetMs: offsetMs);
+          _playDubClipForPreview(
+            path,
+            startOffsetMs: offsetMs,
+            playbackRate: playbackRate,
+          );
         } else {
           _previewDubPlayer.stop().catchError((_) {});
         }
       }
     } else {
-      // Outside spoken dialogue: allow up to 250ms tail for final syllable,
-      // then clear cleanly so next dialogue segment triggers immediately.
       if (_currentPreviewSegmentId != null &&
           (posMs > _currentPreviewSegmentEndMs + 250 ||
               posMs < _currentPreviewSegmentEndMs - 5000)) {
@@ -287,16 +359,23 @@ class _EditorScreenState extends State<EditorScreen>
   Future<void> _playDubClipForPreview(
     String filePath, {
     int startOffsetMs = 0,
+    double playbackRate = 1.0,
   }) async {
     try {
       await _previewDubPlayer.stop();
       await _previewDubPlayer.setVolume(1.0);
+      final clampedRate = playbackRate.clamp(1.0, 1.95);
+      // Skip Edge TTS MP3 ~90ms leading silence so voice opens right on the character's lips!
+      final int seekMs = 90 + (startOffsetMs * clampedRate).round();
       await _previewDubPlayer.play(
         DeviceFileSource(filePath),
-        position: startOffsetMs > 120
-            ? Duration(milliseconds: startOffsetMs)
-            : Duration.zero,
+        position: Duration(milliseconds: seekMs),
       );
+      if ((clampedRate - 1.0).abs() > 0.02) {
+        await _previewDubPlayer.setPlaybackRate(clampedRate);
+      } else {
+        await _previewDubPlayer.setPlaybackRate(1.0);
+      }
     } catch (_) {}
   }
 

@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/srt_segment.dart';
 import '../models/video_project.dart';
+import 'edge_tts_service.dart';
 import 'srt_segmenter.dart';
 
 enum MergeStrategy {
@@ -212,16 +213,19 @@ class FfmpegService {
     if (!await wavDir.exists()) {
       await wavDir.create(recursive: true);
     }
-    final outPath = p.join(wavDir.path, 'asr_v3_${cacheHash}_16k.wav');
+    final outPath = p.join(wavDir.path, 'asr_v4_${cacheHash}_16k.wav');
     final outFile = File(outPath);
 
-    // Cache hit: reuse existing pre-normalized 16kHz WAV immediately!
+    // Cache hit: reuse existing PTS-locked pre-normalized 16kHz WAV immediately!
     if (await outFile.exists() && await outFile.length() > 44) {
       return outPath;
     }
 
+    // `aresample=16000:async=1:first_pts=0` locks audio strictly to 00:00.000 PTS
+    // so multi-minute VFR/offset MP4s NEVER drift by even a single frame!
     final enhancedCmd =
-        '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn -af "$asrVoiceClarityFilter" '
+        '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn '
+        '-af "$asrVoiceClarityFilter,aresample=16000:async=1:first_pts=0" '
         '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
     var session = await _executeAsyncWithLogs(enhancedCmd);
     var rc = await session.getReturnCode();
@@ -231,7 +235,9 @@ class FfmpegService {
         !await outFile.exists() ||
         await outFile.length() <= 44) {
       final plainCmd =
-          '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn -acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
+          '-y -nostdin -i ${_quote(videoPath)} -vn -sn -dn '
+          '-af "aresample=16000:async=1:first_pts=0" '
+          '-acodec pcm_s16le -ar 16000 -ac 1 -threads 0 ${_quote(outPath)}';
       session = await _executeAsyncWithLogs(plainCmd);
       rc = await session.getReturnCode();
     }
@@ -543,38 +549,41 @@ class FfmpegService {
 
       String buildExportCmd(String codecArgs) {
         final preInput = '-y -nostdin -threads 0';
-        const audioOut = '-c:a aac -b:a 160k -ar 48000 -ac 2 -movflags +faststart';
+        const audioOut =
+            '-c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
         if (!hasDubbedAudio) {
           if (!probe.hasAudio) {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -an '
-                '$codecArgs -movflags +faststart ${_quote(outPath)}';
+                '$codecArgs -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
           } else if (removeOriginalVoice && project.segments.isNotEmpty) {
             final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
             return '$preInput -i ${_quote(project.videoPath)} '
-                '-filter_complex "$gatedFilter" '
-                '-map 0:v:0 -map "[orig]" $codecArgs $audioOut ${_quote(outPath)}';
+                '-filter_complex "$gatedFilter;[orig]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[origSync]" '
+                '-map 0:v:0 -map "[origSync]" $codecArgs $audioOut ${_quote(outPath)}';
           } else {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -map 0:a:0? '
                 '$codecArgs $audioOut ${_quote(outPath)}';
           }
         } else if (!probe.hasAudio) {
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-map 0:v:0 -map 1:a:0 $codecArgs -shortest $audioOut ${_quote(outPath)}';
+              '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
+              '-map 0:v:0 -map "[dub]" $codecArgs -shortest $audioOut ${_quote(outPath)}';
         } else if (removeOriginalVoice) {
           // Dialogue-gated 100% mute during spoken dialogue (+1s hold), 100% original audio
-          // everywhere else (music, ambient SFX, singing)!
+          // everywhere else (music, ambient SFX, singing), PTS-locked to 00:00.000!
           final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
               '-filter_complex "$gatedFilter;'
-              '[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.18[dub];'
-              '[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+              '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
+              '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
               '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else {
           final origVolume = keepBackgroundMusic ? 0.28 : 0.35;
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
-              '-filter_complex "[0:a]volume=$origVolume[orig];'
-              '[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=1.18[dub];'
-              '[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+              '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
+              '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+              '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
               '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         }
       }
@@ -642,8 +651,9 @@ class FfmpegService {
 
   /// Mixes ALL TTS segments into one razor-sharp synchronized 24kHz mono WAV
   /// track (4x faster & 4x less disk I/O than 48kHz stereo intermediates!),
-  /// trimming Edge TTS leading silence for exact lip-sync onset and applying
-  /// pitch-preserving anti-overlap `atempo` when needed.
+  /// trimming Edge TTS leading silence for exact lip-sync onset, resetting PTS,
+  /// applying pitch-preserving anti-overlap `atempo`, and hard-clamping clips
+  /// strictly before the next speaker's timestamp.
   Future<String> _buildAlignedVoiceTrack({
     required String projectId,
     required List<SrtSegment> segments,
@@ -655,12 +665,13 @@ class FfmpegService {
     final sorted = List<SrtSegment>.from(segments)
       ..sort((a, b) => a.startMs.compareTo(b.startMs));
 
-    // Probe any missing clip durations in parallel (fast) only if speed alignment is on.
+    // Measure clip durations instantly in pure Dart first (0ms); fall back to FFprobe only if needed.
     final durationsMs = List<int?>.filled(sorted.length, null);
     if (alignSpeechSpeedPreservePitch) {
       await Future.wait(
         List.generate(sorted.length, (i) async {
           durationsMs[i] = sorted[i].ttsDurationMs ??
+              EdgeTtsService.measureMp3FileDurationMs(sorted[i].ttsAudioPath) ??
               await probeAudioDurationMs(sorted[i].ttsAudioPath!);
         }),
       );
@@ -702,13 +713,14 @@ class FfmpegService {
           final inputIdx = local + 1;
           inputs.write('-i ${_quote(seg.ttsAudioPath!)} ');
 
+          final int? nextStartMs = (globalIdx + 1 < sorted.length)
+              ? sorted[globalIdx + 1].startMs
+              : null;
+
           double atempoFactor = 1.0;
           if (alignSpeechSpeedPreservePitch) {
             final actualMs = durationsMs[globalIdx];
             if (actualMs != null && actualMs > 0) {
-              final nextStartMs = (globalIdx + 1 < sorted.length)
-                  ? sorted[globalIdx + 1].startMs
-                  : null;
               atempoFactor = computeAlignedAtempoFactor(
                 actualTtsMs: actualMs,
                 segmentStartMs: seg.startMs,
@@ -723,10 +735,19 @@ class FfmpegService {
             'aformat=channel_layouts=mono',
             // Trim MP3 encoder/TTS leading silence so Khmer dub hits lips on frame 1!
             'silenceremove=start_periods=1:start_threshold=-45dB',
+            'asetpts=PTS-STARTPTS',
           ];
           final atempoChain = buildAtempoFilterChain(atempoFactor);
           if (atempoChain.isNotEmpty) {
             filterParts.add(atempoChain);
+            filterParts.add('asetpts=PTS-STARTPTS');
+          }
+          // Hard anti-bleed clamp strictly before next speaker's start timestamp.
+          if (nextStartMs != null && nextStartMs > seg.startMs + 250) {
+            final maxClipSec =
+                ((nextStartMs - seg.startMs - 35) / 1000.0).clamp(0.25, 30.0);
+            filterParts.add('atrim=0:${maxClipSec.toStringAsFixed(3)}');
+            filterParts.add('asetpts=PTS-STARTPTS');
           }
           final delayMs = seg.startMs.clamp(0, totalDurationMs);
           filterParts.add('adelay=$delayMs:all=1');

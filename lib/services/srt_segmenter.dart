@@ -14,7 +14,7 @@ class SrtSegmenter {
   static const int minTargetChars = 40;
   static const int idealTargetChars = 50;
   static const int maxPhraseChars = 105;
-  static const int maxMergeGapMs = 650;
+  static const int maxMergeGapMs = 450;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',

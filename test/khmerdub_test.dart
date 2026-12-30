@@ -912,6 +912,53 @@ void main() {
       expect(tempoNoOverlap, greaterThan(1.25));
       expect(tempoNoOverlap, lessThanOrEqualTo(1.95));
     });
+
+    test('extracts exact acoustic speech-window anchors for zero-drift minute transcription', () {
+      const sr = 16000;
+      const totalSec = 10;
+      final pcm = ByteData(totalSec * sr * 2);
+      for (int i = (1.2 * sr).round(); i < (3.4 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.45 * math.sin(2 * math.pi * 220 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      for (int i = (6.5 * sr).round(); i < (8.2 * sr).round(); i++) {
+        pcm.setInt16(
+          i * 2,
+          (0.45 * math.sin(2 * math.pi * 260 * (i / sr)) * 32767).round(),
+          Endian.little,
+        );
+      }
+      final wav = GeminiService.buildWavBytes(pcm.buffer.asUint8List());
+      final env = GeminiService.computeSpeechEnvelope10ms(wav);
+      final anchors = GeminiService.extractAcousticSpeechAnchors(
+        env,
+        chunkDurationMs: totalSec * 1000,
+      );
+      expect(anchors.length, equals(2));
+      expect(anchors[0].$1, inInclusiveRange(1150, 1250));
+      expect(anchors[0].$2, inInclusiveRange(3380, 3480));
+      expect(anchors[1].$1, inInclusiveRange(6450, 6550));
+      expect(anchors[1].$2, inInclusiveRange(8180, 8280));
+    });
+
+    test('EdgeTtsService.measureMp3DurationMs computes exact MPEG-2 24kHz 48kbps frame duration', () {
+      // Build 100 valid MPEG-2 Layer III frames (24kHz, 48kbps, mono -> 144 bytes/frame, 24ms/frame = 2400ms!)
+      // Header bytes: 0xFF 0xF3 (MPEG2=10, Layer3=01, noCRC=1) 0x64 (bitrateIdx=6=48kbps, srIdx=1=24kHz, pad=0) 0xC0 (mono)
+      const frameLen = 144;
+      const numFrames = 100;
+      final mp3 = Uint8List(frameLen * numFrames);
+      for (int f = 0; f < numFrames; f++) {
+        final o = f * frameLen;
+        mp3[o] = 0xFF;
+        mp3[o + 1] = 0xF3;
+        mp3[o + 2] = 0x64;
+        mp3[o + 3] = 0xC0;
+      }
+      expect(EdgeTtsService.measureMp3DurationMs(mp3), equals(2400));
+    });
   });
 
   group('GenderAiService Acoustic F0', () {

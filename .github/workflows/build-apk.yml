@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.10.0)
+      - name: Publish APK to GitHub Release (v1.11.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.10.0 >/dev/null 2>&1; then
-            gh release upload v1.10.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.11.0 >/dev/null 2>&1; then
+            gh release upload v1.11.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.10.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.10.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.10.0: Complete 40–50+ character phrase transcription for maximum ASR & dubbing accuracy — merges consecutive same-speaker fragments into full natural 40–50+ character sentences, upgrades Gemini transcription & Khmer translation prompts for complete natural sentences, and tunes Sherpa-ONNX Silero VAD (0.28 / 0.45s / 7.0s) for unbroken full-sentence decoding."
+            gh release create v1.11.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.11.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.11.0: Precision minute/second dubbing timeline sync — measured 10ms acoustic speech anchors injected into 1-minute Gemini chunks + ±500ms onset/offset snap, pure-Dart MPEG MP3 duration measurement, 40ms high-frequency Live Preview sync with 60ms lookahead & playback-rate alignment matching Export 100%, and PTS-locked zero-drift FFmpeg audio/video mixing with hard non-overlap slot clamping."
           fi

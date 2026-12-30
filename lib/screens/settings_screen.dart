@@ -595,72 +595,36 @@ class SettingsScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'ម៉ាស៊ីន Vocal Remover (លុបសំឡេងនិយាយ ទុក BGM & SFX)',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppPalette.of(context).textSecondary,
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryStart.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppColors.primaryStart.withValues(alpha: 0.45),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  for (final engine in VocalRemoverEngine.values) ...[
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_fix_high_rounded,
+                      color: AppColors.primaryStart,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => state.updateSettings(
-                          settings.copyWith(vocalRemoverEngine: engine),
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: settings.vocalRemoverEngine == engine
-                                ? AppColors.primaryStart.withValues(alpha: 0.22)
-                                : AppPalette.of(context).background,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: settings.vocalRemoverEngine == engine
-                                  ? AppColors.primaryStart
-                                  : AppPalette.of(context).border,
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Text(
-                                engine.title,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: settings.vocalRemoverEngine == engine
-                                      ? const Color(0xFFE9D5FF)
-                                      : AppPalette.of(context).textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                engine == VocalRemoverEngine.aiOnnx
-                                    ? 'ONNX / Isolate'
-                                    : 'Fast FFmpeg',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: AppPalette.of(context).textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
+                      child: Text(
+                        'Vocal Remover: UVR-MDX-NET-Inst_HQ_3.onnx (Background Isolate)',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppPalette.of(context).textPrimary,
                         ),
                       ),
                     ),
-                    if (engine == VocalRemoverEngine.aiOnnx)
-                      const SizedBox(width: 8),
                   ],
-                ],
+                ),
               ),
               const SizedBox(height: 12),
               ...state.localModels.map(
@@ -689,7 +653,28 @@ class SettingsScreen extends StatelessWidget {
                               );
                             }
                           }
-                        : null,
+                        : (model.id == 'vocal_remover'
+                            ? () async {
+                                try {
+                                  await state.downloadVocalRemoverModel();
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('ទាញយក UVR-MDX-NET-Inst_HQ_3.onnx រួចរាល់!'),
+                                      backgroundColor: AppColors.success,
+                                    ),
+                                  );
+                                } catch (e) {
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('ទាញយក UVR-MDX-NET-Inst_HQ_3.onnx បរាជ័យ៖ $e'),
+                                      backgroundColor: AppColors.danger,
+                                    ),
+                                  );
+                                }
+                              }
+                            : null),
                     onImport: model.id == 'sherpa_onnx'
                         ? () => state.importSherpaOnnxModelFiles()
                         : (model.id == 'vocal_remover'

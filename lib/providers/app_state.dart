@@ -467,15 +467,26 @@ class AppState extends ChangeNotifier {
     final probe = await ffmpegService.probeVideo(project.videoPath);
     if (!probe.hasAudio) return project;
 
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • UVR-MDX-NET-Inst_HQ_3.onnx',
+      text: 'កំពុងបំបែកភ្លេង & លុបសំឡេងនិយាយដើម...',
+    );
     try {
       final result = await RetryHelper.runWithAutoRetry(
         (_) => vocalRemoverService.separateVocalsToNoVocalsWav(
           videoPath: project.videoPath,
           audioChannels: probe.audioChannels,
           durationMs: probe.durationMs,
-          preferAiMode: _settings.vocalRemoverEngine == VocalRemoverEngine.aiOnnx,
           isCancelled: isCancelled,
-          onProgress: onProgress,
+          onProgress: (p, status) {
+            onProgress?.call(p, status);
+            unawaited(
+              backgroundTaskService.updateJob(
+                title: 'KhmerDub AI • Vocal Remover ${(p * 100).round()}%',
+                text: status,
+              ),
+            );
+          },
         ),
         isCancelled: isCancelled,
         onRetry: (n, max, _) => onProgress?.call(
@@ -505,6 +516,8 @@ class AppState extends ChangeNotifier {
         ),
       );
       throw PipelineStepException(PipelineStep.vocalRemoval, msg);
+    } finally {
+      await backgroundTaskService.endJob();
     }
   }
 
@@ -2391,10 +2404,6 @@ class AppState extends ChangeNotifier {
             ? 'SenseVoice HD (ច្បាស់បំផុត + Adaptive VAD + លុប BGM) • ត្រៀមរួច Offline'
             : 'កំពុងប្រើ ${sherpaInfo.detectedType} (ចាស់) • ណែនាំ Upgrade ទៅ SenseVoice HD ដើម្បីស្រង់សំឡេងច្បាស់ជាង 5x';
 
-    final vocalDesc = vocalInfo.isInstalled
-        ? 'ONNX (${vocalInfo.modelFileName ?? "model.onnx"}) + Isolate • បំបែក no_vocals.wav (BGM & SFX)'
-        : 'មិនទាន់មាន ONNX — ប្រើ Fast FFmpeg Fallback (pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0)';
-
     _localModels = [
       LocalModelStatus(
         id: 'sherpa_onnx',
@@ -2418,20 +2427,61 @@ class AppState extends ChangeNotifier {
       ),
       LocalModelStatus(
         id: 'vocal_remover',
-        name: 'Vocal Remover Model (BGM & SFX)',
-        description: vocalDesc,
+        name: 'UVR-MDX-NET-Inst_HQ_3.onnx',
+        description: vocalInfo.isInstalled
+            ? 'បានដំឡើង ${vocalInfo.modelFileName ?? "UVR-MDX-NET-Inst_HQ_3.onnx"} • ដំណើរការក្នុង Background Isolate'
+            : 'សូមទាញយក ឬនាំចូល UVR-MDX-NET-Inst_HQ_3.onnx (~63.7 MB) ដើម្បីលុបសំឡេងនិយាយ',
         isInstalled: vocalInfo.isInstalled,
         sizeBytes: vocalInfo.sizeBytes,
         localPath: vocalInfo.modelPath ?? vocalInfo.modelDir,
-        builtInFallbackReady: true,
+        builtInFallbackReady: false,
       ),
     ];
     notifyListeners();
   }
 
+  /// Downloads `UVR-MDX-NET-Inst_HQ_3.onnx` (~63.7 MB) with Android Foreground
+  /// Service so downloading keeps running safely if the user leaves the app.
+  Future<void> downloadVocalRemoverModel() async {
+    _updateLocalModel(
+      'vocal_remover',
+      (m) => m.copyWith(isDownloading: true, downloadProgress: 0.02),
+    );
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • ទាញយក UVR-MDX-NET-Inst_HQ_3.onnx',
+      text: 'កំពុងចាប់ផ្តើមទាញយកម៉ូដែល...',
+    );
+    try {
+      await vocalRemoverService.downloadModel(
+        onProgress: (progress, status) {
+          _updateLocalModel(
+            'vocal_remover',
+            (m) => m.copyWith(isDownloading: true, downloadProgress: progress),
+          );
+          unawaited(
+            backgroundTaskService.updateJob(
+              title:
+                  'KhmerDub AI • ទាញយក UVR HQ3 ${(progress * 100).round()}%',
+              text: status,
+            ),
+          );
+        },
+      );
+      await refreshLocalModelStatuses();
+    } catch (e) {
+      _updateLocalModel(
+        'vocal_remover',
+        (m) => m.copyWith(isDownloading: false, downloadProgress: 0.0),
+      );
+      rethrow;
+    } finally {
+      await backgroundTaskService.endJob();
+    }
+  }
+
   Future<void> importVocalRemoverModelFile() async {
     final files = await FilePicker.pickFiles(
-      dialogTitle: 'ជ្រើសរើសម៉ូដែល Vocal Remover (.onnx)',
+      dialogTitle: 'ជ្រើសរើសម៉ូដែល UVR-MDX-NET-Inst_HQ_3.onnx',
       type: FileType.any,
     );
     final firstPath = files
@@ -2454,12 +2504,23 @@ class AppState extends ChangeNotifier {
       'sherpa_onnx',
       (m) => m.copyWith(isDownloading: true, downloadProgress: 0.02),
     );
+    await backgroundTaskService.beginJob(
+      title: 'KhmerDub AI • ទាញយក SenseVoice HD',
+      text: 'កំពុងទាញយកម៉ូដែល Transcribe Offline...',
+    );
     try {
       await sherpaOnnxService.downloadDefaultHighPrecisionModel(
-        onProgress: (progress, _) {
+        onProgress: (progress, status) {
           _updateLocalModel(
             'sherpa_onnx',
             (m) => m.copyWith(isDownloading: true, downloadProgress: progress),
+          );
+          unawaited(
+            backgroundTaskService.updateJob(
+              title:
+                  'KhmerDub AI • ទាញយក Sherpa-ONNX ${(progress * 100).round()}%',
+              text: status,
+            ),
           );
         },
       );
@@ -2470,6 +2531,8 @@ class AppState extends ChangeNotifier {
         (m) => m.copyWith(isDownloading: false, downloadProgress: 0.0),
       );
       rethrow;
+    } finally {
+      await backgroundTaskService.endJob();
     }
   }
 

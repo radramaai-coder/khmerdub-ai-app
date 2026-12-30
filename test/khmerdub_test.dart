@@ -1247,41 +1247,47 @@ void main() {
     });
   });
 
-  group('VocalRemoverService & 3 Original Audio Modes (v2.4.0)', () {
-    test('v2.8.0 uses 100% center cancel pan=stereo|c0=c0-c1|c1=c1-c0 for Fast FFmpeg fallback and aggressive mono notch', () {
+  group('VocalRemoverService UVR-MDX-NET-Inst_HQ_3.onnx (v3.0.0)', () {
+    test('uses UVR-MDX-NET-Inst_HQ_3.onnx exclusively with official GitHub release URL', () {
       expect(
-        VocalRemoverService.fastStereoVocalFilter,
-        equals('pan=stereo|c0=c0-c1|c1=c1-c0'),
+        VocalRemoverService.modelFileName,
+        equals('UVR-MDX-NET-Inst_HQ_3.onnx'),
       );
-      final stereo = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 2);
-      expect(stereo, contains('pan=stereo|c0=c0-c1|c1=c1-c0'));
-
-      final mono = VocalRemoverService.buildFastVocalRemovalFilter(audioChannels: 1);
-      expect(mono, isNot(contains('pan=stereo')));
-      expect(mono, contains('equalizer=f=900'));
+      expect(
+        VocalRemoverService.modelDownloadUrl,
+        endsWith('/UVR-MDX-NET-Inst_HQ_3.onnx'),
+      );
+      expect(
+        VocalRemoverEngine.values,
+        equals([VocalRemoverEngine.uvrMdxNetHq3]),
+      );
+      expect(
+        VocalRemoverEngine.uvrMdxNetHq3.title,
+        equals('UVR-MDX-NET-Inst_HQ_3.onnx'),
+      );
     });
 
-    test('suppressCenterVocalSample removes center dialogue while keeping stereo side BGM intact', () {
-      // Pure center vocal (L == R == 0.8) -> strongly suppressed!
-      final vocal = VocalRemoverService.suppressCenterVocalSample(
+    test('maskCenterVocalSample mutes center dialogue to 0 while keeping stereo side BGM intact', () {
+      // Pure center vocal (L == R == 0.8) -> completely masked!
+      final vocal = VocalRemoverService.maskCenterVocalSample(
         left: 0.8,
         right: 0.8,
-        midGain: 0.12,
+        vocalGain: 0.0,
       );
-      expect(vocal.left.abs(), lessThan(0.12));
-      expect(vocal.right.abs(), lessThan(0.12));
+      expect(vocal.left, closeTo(0.0, 0.001));
+      expect(vocal.right, closeTo(0.0, 0.001));
 
       // Pure wide stereo BGM/SFX (L = 0.6, R = -0.6) -> preserved 100%!
-      final bgm = VocalRemoverService.suppressCenterVocalSample(
+      final bgm = VocalRemoverService.maskCenterVocalSample(
         left: 0.6,
         right: -0.6,
-        midGain: 0.12,
+        vocalGain: 0.0,
       );
       expect(bgm.left, closeTo(0.6, 0.001));
       expect(bgm.right, closeTo(-0.6, 0.001));
     });
 
-    test('buildDucking20Filter ducks original audio to 0.20 during speech and persists 3 audio modes + no_vocals checkpoint', () {
+    test('buildDucking20Filter ducks original audio to 0.20 during speech and persists UVR engine', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
       ];
@@ -1289,11 +1295,11 @@ void main() {
       expect(duck, contains("volume=0.20:enable='between(t,1.000,2.650)'"));
       expect(duck, contains("volume=0.45:enable='not(between(t,1.000,2.650))'"));
 
-      // AppSettings persists VocalRemoverEngine
-      final s = const AppSettings().copyWith(vocalRemoverEngine: VocalRemoverEngine.fastFfmpeg);
+      // AppSettings persists legacy JSON safely and defaults to UVR-MDX-NET-Inst_HQ_3.onnx
+      final legacyRestored = AppSettings.fromJson({'vocalRemoverEngine': 'fastFfmpeg'});
       expect(
-        AppSettings.fromJson(s.toJson()).vocalRemoverEngine,
-        equals(VocalRemoverEngine.fastFfmpeg),
+        legacyRestored.vocalRemoverEngine,
+        equals(VocalRemoverEngine.uvrMdxNetHq3),
       );
 
       // VideoProject persists OriginalAudioMode + previewAudioMode + checkpoint.noVocalsWavPath

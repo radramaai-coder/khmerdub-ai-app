@@ -25,26 +25,12 @@ enum TranscribeEngine {
 }
 
 enum VocalRemoverEngine {
-  aiOnnx,
-  fastFfmpeg;
+  uvrMdxNetHq3;
 
-  String get title {
-    switch (this) {
-      case VocalRemoverEngine.aiOnnx:
-        return 'AI Vocal Remover (Offline)';
-      case VocalRemoverEngine.fastFfmpeg:
-        return 'Fast FFmpeg Filter';
-    }
-  }
+  String get title => 'UVR-MDX-NET-Inst_HQ_3.onnx';
 
-  String get subtitle {
-    switch (this) {
-      case VocalRemoverEngine.aiOnnx:
-        return 'បំបែក no_vocals.wav ក្នុង Isolate (គុណភាពខ្ពស់ • ប្រើ ONNX បើមាន)';
-      case VocalRemoverEngine.fastFfmpeg:
-        return 'លឿនបំផុត (pan=stereo|c0=c0-0.8*c1|c1=c1-0.8*c0)';
-    }
-  }
+  String get subtitle =>
+      'បំបែក no_vocals.wav (BGM & SFX) ដោយ UVR-MDX-NET-Inst_HQ_3.onnx ក្នុង Background Isolate';
 }
 
 class KhmerVoiceOption {
@@ -248,7 +234,7 @@ class AppSettings {
     this.backgroundMusicBatch = false,
     this.parallelTtsConcurrency = 3,
     this.backgroundAudioVolume = 0.32,
-    this.vocalRemoverEngine = VocalRemoverEngine.aiOnnx,
+    this.vocalRemoverEngine = VocalRemoverEngine.uvrMdxNetHq3,
     this.isDarkMode = true,
     this.videoOverlay = const VideoOverlaySettings(),
   });
@@ -317,10 +303,11 @@ class AppSettings {
       (e) => e.name == engineName,
       orElse: () => TranscribeEngine.sherpaOnnx,
     );
-    final vocalEngineName = json['vocalRemoverEngine'] as String? ?? 'aiOnnx';
+    final vocalEngineName =
+        json['vocalRemoverEngine'] as String? ?? 'uvrMdxNetHq3';
     final vocalEngine = VocalRemoverEngine.values.firstWhere(
       (e) => e.name == vocalEngineName,
-      orElse: () => VocalRemoverEngine.aiOnnx,
+      orElse: () => VocalRemoverEngine.uvrMdxNetHq3,
     );
     final exportName = json['defaultExportFormat'] as String? ?? 'original';
     final defaultExport = ExportFormat.values.firstWhere(

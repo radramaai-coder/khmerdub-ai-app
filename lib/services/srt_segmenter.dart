@@ -3,12 +3,18 @@ import '../models/srt_segment.dart';
 /// Utilities for formatting, parsing, and splitting SRT subtitles into
 /// short 1–3 second phrases optimized for natural Khmer lip-sync dubbing.
 class SrtSegmenter {
-  /// Strict short-phrase lip-sync timing bounds:
-  /// - `minPhraseMs = 450` preserves brief 1–2 word utterances without stretching.
-  /// - `maxPhraseMs = 3000` ensures NO subtitle drags past ~3.0 seconds.
+  /// Complete natural-sentence lip-sync bounds:
+  /// - Targets **40–50+ characters** per spoken phrase so transcription,
+  ///   Khmer translation, and Edge TTS dubbing have full sentence context & accuracy.
+  /// - `minPhraseMs = 450` still preserves genuinely isolated 1–2 word replies.
+  /// - `maxPhraseMs = 7500` / `maxPhraseChars = 105` splits only runaway monologues.
   static const int minPhraseMs = 450;
-  static const int targetPhraseMs = 2200;
-  static const int maxPhraseMs = 3000;
+  static const int targetPhraseMs = 4500;
+  static const int maxPhraseMs = 7500;
+  static const int minTargetChars = 40;
+  static const int idealTargetChars = 50;
+  static const int maxPhraseChars = 105;
+  static const int maxMergeGapMs = 650;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',
@@ -134,42 +140,104 @@ class SrtSegmenter {
   static final RegExp _clauseBoundaryRegex = RegExp(
     r'(?<=[.!?។៖,;，。！？；、])\s*',
   );
+  static final RegExp _cjkScriptRegex =
+      RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]');
 
-  /// Filters out music-only/non-speech cues and forces strict short-phrase
-  /// lip-sync timestamps: splits any segment > `3.0s` OR exceeding a single
-  /// short spoken clause proportionally by punctuation/word count while
-  /// preserving the exact original start/end audio timeline.
+  static String _joinPhraseTexts(String a, String b) {
+    final left = a.trim();
+    final right = b.trim();
+    if (left.isEmpty) return right;
+    if (right.isEmpty) return left;
+    // CJK scripts do not insert ASCII spaces between clauses.
+    final bothCjk = _cjkScriptRegex.hasMatch(left) && _cjkScriptRegex.hasMatch(right);
+    if (bothCjk) {
+      final endsWithPunct = RegExp(r'[，。！？；、,.!?]$').hasMatch(left);
+      return endsWithPunct ? '$left$right' : '$left，$right';
+    }
+    return '$left $right';
+  }
+
+  /// Merges short consecutive same-speaker fragments (separated by `<= maxGapMs`)
+  /// into complete natural phrases of at least **40–50+ characters** so ASR
+  /// context, Khmer translation quality, and Edge TTS smoothness stay maximal!
+  ///
+  /// Never merges across different speaker genders or genuine scene pauses
+  /// (`gap > maxGapMs`), so isolated short replies remain intact.
+  static List<SrtSegment> mergeShortFragments(
+    List<SrtSegment> input, {
+    int minTargetChars = idealTargetChars,
+    int maxMergedChars = 100,
+    int maxMergedMs = maxPhraseMs,
+    int maxGapMs = maxMergeGapMs,
+  }) {
+    if (input.length <= 1) return input;
+    final List<SrtSegment> merged = [];
+
+    for (final seg in input) {
+      if (merged.isEmpty) {
+        merged.add(seg);
+        continue;
+      }
+
+      final prev = merged.last;
+      final prevText = prev.originalText.trim().isNotEmpty
+          ? prev.originalText.trim()
+          : prev.khmerText.trim();
+      final nextText = seg.originalText.trim().isNotEmpty
+          ? seg.originalText.trim()
+          : seg.khmerText.trim();
+
+      final prevChars = prevText.runes.length;
+      final nextChars = nextText.runes.length;
+      final gapMs = seg.startMs - prev.endMs;
+      final combinedMs = seg.endMs - prev.startMs;
+      final combinedChars = prevChars + nextChars + 1;
+
+      final sameSpeaker = prev.gender == seg.gender;
+      final needsMoreChars = prevChars < minTargetChars || nextChars < 20;
+
+      if (sameSpeaker &&
+          needsMoreChars &&
+          gapMs <= maxGapMs &&
+          combinedMs <= maxMergedMs &&
+          combinedChars <= maxMergedChars) {
+        merged[merged.length - 1] = prev.copyWith(
+          endMs: seg.endMs > prev.endMs ? seg.endMs : prev.endMs,
+          originalText: _joinPhraseTexts(prev.originalText, seg.originalText),
+          khmerText: _joinPhraseTexts(prev.khmerText, seg.khmerText),
+        );
+      } else {
+        merged.add(seg);
+      }
+    }
+
+    return merged;
+  }
+
+  /// Filters out non-speech cues, merges short fragments into complete
+  /// **40–50+ character** sentences, and splits only runaway long blocks
+  /// (`> 7.5s` or `> 105 chars`) while keeping each chunk >= 40 characters
+  /// and preserving the exact original start/end audio timeline.
   static List<SrtSegment> enforceShortPhrases(List<SrtSegment> input) {
     final filtered = filterNonSpeechSegments(input);
+    final merged = mergeShortFragments(filtered);
     final List<SrtSegment> result = [];
     int runningIndex = 1;
 
-    for (final seg in filtered) {
+    for (final seg in merged) {
       final cleanedOrig = seg.originalText.trim();
       final cleanedKhmer = seg.khmerText.trim();
       final duration = seg.endMs - seg.startMs;
 
-      // Determine whether this segment needs splitting due to duration > 3.0s
-      // OR exceeding a short spoken clause (e.g. >14 words or >26 CJK runes).
       final primaryText = cleanedOrig.isNotEmpty ? cleanedOrig : cleanedKhmer;
-      final clauses = primaryText
-          .split(_clauseBoundaryRegex)
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      final wordCount = primaryText
-          .split(RegExp(r'\s+'))
-          .where((w) => w.isNotEmpty)
-          .length;
-      final hasCjk = RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]')
-          .hasMatch(primaryText);
-      final exceedsClauseLimit = duration >= (minPhraseMs * 2) &&
-          ((clauses.length >= 2 && duration > 2100) ||
-              wordCount > 13 ||
-              (hasCjk && primaryText.runes.length > 24));
+      final charCount = primaryText.runes.length;
 
-      if ((duration <= maxPhraseMs && !exceedsClauseLimit) ||
-          (cleanedOrig.isEmpty && cleanedKhmer.isEmpty)) {
+      // Keep any natural complete sentence (up to ~7.5s and ~105 chars) intact!
+      // Only split if it is truly long AND has enough text to yield >=40-char chunks.
+      final needsSplit = charCount >= (minTargetChars * 2) &&
+          (duration > maxPhraseMs || charCount > maxPhraseChars);
+
+      if (!needsSplit || (cleanedOrig.isEmpty && cleanedKhmer.isEmpty)) {
         result.add(
           seg.copyWith(
             id: 'seg_${runningIndex}_${seg.startMs}',
@@ -183,10 +251,14 @@ class SrtSegmenter {
       }
 
       final byDuration = (duration / targetPhraseMs).ceil();
-      final byClause = exceedsClauseLimit ? 2 : 1;
-      final maxPossibleByMin = (duration ~/ minPhraseMs).clamp(2, 16);
-      final numChunks = (byDuration > byClause ? byDuration : byClause)
-          .clamp(2, maxPossibleByMin);
+      final byChars = (charCount / idealTargetChars).ceil();
+      final maxChunksByMinChars = (charCount ~/ minTargetChars).clamp(2, 16);
+      final maxChunksByMinMs = (duration ~/ minPhraseMs).clamp(2, 16);
+      final upperBound = maxChunksByMinChars < maxChunksByMinMs
+          ? maxChunksByMinChars
+          : maxChunksByMinMs;
+      final desired = byDuration > byChars ? byDuration : byChars;
+      final numChunks = desired.clamp(2, upperBound);
 
       final origChunks = _splitTextIntoChunks(cleanedOrig, numChunks);
       final khmerChunks = cleanedKhmer.isNotEmpty
@@ -296,9 +368,10 @@ class SrtSegmenter {
       final remainingChunks = targetChunks - chunks.length;
 
       if (current.isNotEmpty &&
-          (current.length + unit.length > idealLen &&
-              remainingChunks > 1 &&
-              remainingUnits >= remainingChunks)) {
+          remainingChunks > 1 &&
+          remainingUnits >= remainingChunks - 1 &&
+          (current.length + unit.length > idealLen ||
+              remainingUnits == remainingChunks - 1)) {
         chunks.add(current.toString().trim());
         current.clear();
       }

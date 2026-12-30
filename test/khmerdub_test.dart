@@ -69,22 +69,71 @@ void main() {
       expect(cleaned.first.khmerText, 'យើងត្រូវចាកចេញឥឡូវនេះ។');
     });
 
-    test('splits long segment (>3.0s) into short lip-sync phrases & preserves exact timeline', () {
+    test('merges choppy same-speaker fragments into complete 40–50+ character phrases while respecting speaker & pause boundaries', () {
+      const choppy = [
+        SrtSegment(
+          id: '1',
+          index: 1,
+          startMs: 1000,
+          endMs: 2100,
+          originalText: 'Hello everyone,',
+          khmerText: '',
+          gender: SpeakerGender.male,
+        ),
+        SrtSegment(
+          id: '2',
+          index: 2,
+          startMs: 2300, // 200ms gap, same male speaker -> merges!
+          endMs: 3600,
+          originalText: 'welcome back today.',
+          khmerText: '',
+          gender: SpeakerGender.male,
+        ),
+        SrtSegment(
+          id: '3',
+          index: 3,
+          startMs: 3850, // 250ms gap, still <50 chars -> merges into >=50 char complete phrase!
+          endMs: 5400,
+          originalText: 'Let us test KhmerDub AI now.',
+          khmerText: '',
+          gender: SpeakerGender.male,
+        ),
+        SrtSegment(
+          id: '4',
+          index: 4,
+          startMs: 5600, // Different speaker (female) -> MUST NOT merge!
+          endMs: 6900,
+          originalText: 'Wait for me!',
+          khmerText: '',
+          gender: SpeakerGender.female,
+        ),
+      ];
+
+      final result = SrtSegmenter.enforceShortPhrases(choppy);
+      expect(result.length, equals(2));
+      expect(result[0].originalText.runes.length, greaterThanOrEqualTo(50));
+      expect(result[0].startMs, equals(1000));
+      expect(result[0].endMs, equals(5400));
+      expect(result[1].originalText, equals('Wait for me!'));
+      expect(result[1].gender, equals(SpeakerGender.female));
+    });
+
+    test('splits runaway long segment (>7.5s) into complete >=40-char phrases & preserves exact timeline', () {
       const longSeg = SrtSegment(
         id: '1',
         index: 1,
         startMs: 1200,
         endMs: 10200,
         originalText:
-            'Hello everyone welcome back. Today we build KhmerDub AI. Let us test voice dubbing right now.',
+            'Hello everyone welcome back to the show. Today we build KhmerDub AI together. Let us test full natural voice dubbing right now.',
         khmerText: '',
       );
 
       final chunks = SrtSegmenter.enforceShortPhrases([longSeg]);
-      expect(chunks.length, greaterThanOrEqualTo(4));
+      expect(chunks.length, greaterThanOrEqualTo(2));
       for (final c in chunks) {
-        expect(c.durationMs, lessThanOrEqualTo(3200));
-        expect(c.originalText.trim(), isNotEmpty);
+        expect(c.originalText.runes.length, greaterThanOrEqualTo(35));
+        expect(c.durationMs, lessThanOrEqualTo(SrtSegmenter.maxPhraseMs));
       }
       expect(chunks.first.startMs, 1200);
       expect(chunks.last.endMs, 10200);
@@ -230,12 +279,12 @@ void main() {
       expect(list3, equals(['01_video.mp4', '02_video.mp4', '10_video.mp4']));
     });
 
-    test('configures Silero VAD within exact tuned lip-sync bounds & ±0.10s padding', () {
+    test('configures Silero VAD for complete 40–50+ char sentences & ±0.10s padding', () {
       final cfg = SherpaOnnxService.buildTunedSileroVadConfig('/tmp/silero_vad.onnx');
       expect(cfg.sileroVad.threshold, inInclusiveRange(0.28, 0.35));
       expect(cfg.sileroVad.minSpeechDuration, inInclusiveRange(0.15, 0.20));
-      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.20, 0.30));
-      expect(cfg.sileroVad.maxSpeechDuration, inInclusiveRange(3.0, 3.5));
+      expect(cfg.sileroVad.minSilenceDuration, inInclusiveRange(0.40, 0.55));
+      expect(cfg.sileroVad.maxSpeechDuration, inInclusiveRange(6.5, 7.5));
 
       final padded = SherpaOnnxService.applySpeechPadding(
         rawStartSample: 16000, // 1.00s

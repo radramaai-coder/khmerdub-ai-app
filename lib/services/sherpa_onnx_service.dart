@@ -44,13 +44,17 @@ class SherpaModelInfo {
 /// - **Background Isolate Execution**: keeps all native C++ VAD & ASR completely off
 ///   the UI thread to prevent freezes and Android ANR crashes.
 class SherpaOnnxService {
-  // Tuned Silero VAD parameters for zero-skip short/soft character dialogue & tight lip-sync.
-  static const double sileroThreshold = 0.28; // 0.28–0.35 (max sensitivity for soft speech)
-  static const double sileroMinSpeechDuration = 0.15; // 0.15s–0.20s (never drop 1-word lines)
-  static const double sileroMinSilenceDuration = 0.22; // 0.20s–0.30s (crisp phrase splits)
-  static const double sileroMaxSpeechDuration = 3.2; // 3.0s–3.5s
+  // Tuned Silero VAD parameters for complete 40–50+ character sentences & zero-skip accuracy:
+  // - threshold = 0.28: captures soft/quiet dialogue without dropping lines
+  // - minSpeechDuration = 0.15s: captures genuine isolated short replies
+  // - minSilenceDuration = 0.45s: waits for real sentence pauses instead of chopping mid-sentence
+  // - maxSpeechDuration = 7.0s: allows full 40–65 character sentences to decode with full context!
+  static const double sileroThreshold = 0.28;
+  static const double sileroMinSpeechDuration = 0.15;
+  static const double sileroMinSilenceDuration = 0.45;
+  static const double sileroMaxSpeechDuration = 7.0;
   static const int sileroWindowSize = 512; // 32ms at 16kHz
-  static const double vadPadSeconds = 0.10; // 0.08s–0.12s pre/post padding
+  static const double vadPadSeconds = 0.10; // ±0.10s pre/post padding
 
   static const String sileroVadFileName = 'silero_vad.onnx';
   static const String sileroVadUrl =
@@ -1052,7 +1056,7 @@ void _sherpaWarmIsolateEntry(Map<String, dynamic> args) {
         replyPort.send({
           'type': 'progress',
           'progress': 0.26,
-          'status': 'កំពុងចាប់សំឡេងនិយាយដោយ Silero VAD (0.30 / 0.16s / 3.2s)...',
+          'status': 'កំពុងចាប់សំឡេងនិយាយដោយ Silero VAD (0.28 / 0.45s / 7.0s)...',
         });
         try {
           vad = sherpa_onnx.VoiceActivityDetector(

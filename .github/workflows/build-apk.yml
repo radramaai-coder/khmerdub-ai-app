@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.9.0)
+      - name: Publish APK to GitHub Release (v1.10.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.9.0 >/dev/null 2>&1; then
-            gh release upload v1.9.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v1.10.0 >/dev/null 2>&1; then
+            gh release upload v1.10.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.9.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.9.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.9.0: Zero-skip full transcription & dubbing (fixed SrtSegmenter dialogue over-filtering, Pass 2 acoustic speech-gap catch-up in Gemini, 0.28 Silero VAD sensitivity, leading-silence removal & anti-overlap lip-sync dubbing, auto-fill missing TTS on Export) + 5x-30x faster H.264 export (smart zero-copy H.264 passthrough, Android GPU h264_mediacodec with ARM64 turbo libx264 fallback, fast_bilinear scaling, 24kHz-mono parallel dub mixing)."
+            gh release create v1.10.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v1.10.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v1.10.0: Complete 40–50+ character phrase transcription for maximum ASR & dubbing accuracy — merges consecutive same-speaker fragments into full natural 40–50+ character sentences, upgrades Gemini transcription & Khmer translation prompts for complete natural sentences, and tunes Sherpa-ONNX Silero VAD (0.28 / 0.45s / 7.0s) for unbroken full-sentence decoding."
           fi

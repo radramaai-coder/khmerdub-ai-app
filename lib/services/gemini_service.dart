@@ -822,11 +822,11 @@ CRITICAL RULES:
 1. ZERO OMISSIONS: NEVER skip, summarize, or drop ANY spoken phrase — capture whispers, quick 1-word replies ("Yes", "No", "Wait", "Hey"), emotional exclamations, overlapping back-to-back replies, AND speech near the very end ($chunkEndClock).
 2. EXACT LIP-SYNC TIMING: Align start/end tightly to the exact moment each voice begins and stops within 00:00.000–$chunkEndClock.
 3. SKIP PURE NON-SPEECH & SINGING: Omit instrumental music, singing/song lyrics, sound effects, and silence. If no speech exists, return [].
-4. SHORT PHRASES: Keep lines concise (0.5s–3.0s) split at natural pauses.
+4. COMPLETE NATURAL PHRASES (AT LEAST 40–50 CHARACTERS): Combine continuous speech by the same speaker into complete, grammatically natural sentences of AT LEAST 40–50+ characters (typically 2.5s–7.0s) instead of choppy short fragments, so transcription and dubbing stay maximally accurate and natural. Only emit a shorter line when a speaker genuinely pauses (>0.65s silence) or switches to another speaker.
 5. NO HALLUCINATION: Never repeat the same word/phrase in a loop.
 6. Detect speaker gender ("male" or "female").
 7. Return ONLY a strict JSON array using exact "MM:SS.mmm" timestamps within 00:00.000–$chunkEndClock:
-[{"start":"00:01.250","end":"00:03.100","text":"Spoken dialogue","gender":"male"}]
+[{"start":"00:01.250","end":"00:05.800","text":"Complete natural spoken dialogue sentence here","gender":"male"}]
 ''';
 
         final body = {
@@ -1164,9 +1164,9 @@ You are a professional Khmer movie & video dubbing script translator.
 Translate EVERY SINGLE spoken dialogue line below into natural, idiomatic, spoken Khmer (ភាសាខ្មែរនិយាយធម្មជាតិ) suitable for voice dubbing.
 STRICT RULES:
 1. TRANSLATE ALL ${payload.length} ITEMS: Your JSON array MUST contain an entry for EVERY `index` in the input list. Do NOT skip, merge, or omit any line.
-2. TIGHT LIP-SYNC DURATION MATCHING: Match the spoken Khmer length strictly to each line's `duration_ms` so Edge TTS finishes BEFORE the character closes their mouth (never dragging past `duration_ms`):
-   - If `duration_ms` < 1200ms: use ultra-concise 1–4 spoken Khmer syllables/words.
-   - If `duration_ms` is 1200ms–3000ms: use tight, punchy natural spoken Khmer (no verbose filler words).
+2. NATURAL COMPLETE KHMER & LIP-SYNC DURATION: Translate the full meaning faithfully into smooth, expressive, complete spoken Khmer sentences (avoid cutting or over-abbreviating important details) while matching the natural spoken pace to each line's `duration_ms`:
+   - If `duration_ms` < 1200ms: concise natural 1–4 spoken Khmer words.
+   - If `duration_ms` >= 1200ms: full, natural, complete spoken Khmer sentence that flows smoothly for Edge TTS dubbing without dragging past `duration_ms`.
 3. Respect the speaker `gender` ("male" / "female") for natural Khmer pronouns and tone.
 4. NEVER hallucinate or repeat the same word many times (e.g. "បង បង បង បង...").
 5. ONLY if an input item is purely a music, singing/song lyrics, or sound-effect label (e.g. "(sad music)", "(singing)", "[BGM]"), return "" for its `khmer` field. For all real spoken dialogue, ALWAYS provide the Khmer translation.

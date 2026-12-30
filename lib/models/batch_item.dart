@@ -24,7 +24,7 @@ enum BatchStage {
       case BatchStage.synthesizing:
         return 'កំពុងបង្កើតសំឡេង Edge TTS...';
       case BatchStage.exporting:
-        return 'កំពុង Export H.264...';
+        return 'កំពុង Export វីដេអូ...';
       case BatchStage.completed:
         return 'រួចរាល់ 100%';
       case BatchStage.failed:

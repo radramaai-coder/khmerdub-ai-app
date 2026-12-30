@@ -990,11 +990,12 @@ class FfmpegService {
           )
         : null;
 
-    // Step 1: Build dubbed audio track ONLY if we don't already have matching baked Preview MP4!
+    // Step 1: Build dubbed audio track whenever there is no matching baked Preview MP4
+    // OR when a visual overlay (Blur Bar / Color Grading) requires re-encoding the source video.
     String? mixedVoiceTrack;
     final List<String> tempCleanupPaths = [];
     try {
-      if (voicedSegments.isNotEmpty && !hasMatchingBakedPreview) {
+      if (voicedSegments.isNotEmpty && (!hasMatchingBakedPreview || hasOverlay)) {
         onProgress?.call(0.18, 'កំពុងតម្រឹមសំឡេងខ្មែរជាប់មាត់ (Zero-Lag Lip-Sync)...');
         mixedVoiceTrack = await _buildAlignedVoiceTrack(
           projectId: project.id,
@@ -1112,11 +1113,11 @@ class FfmpegService {
       FFmpegSession? session;
       ReturnCode? rc;
 
-      // Fast Path 1: Android GPU Hardware H.264 (`h264_mediacodec`, 5x–10x faster!)
+      // Fast Path 1: Android GPU Hardware encoder (`h264_mediacodec`) when overlay/resize needs encoding
       if (hwCodecArgs != null) {
-        final hwLabel = isHevc
-            ? 'កំពុងបម្លែង H.265 → H.264 (GPU Turbo)'
-            : 'កំពុងនាំចេញ H.264 (GPU Turbo)';
+        final hwLabel = hasOverlay
+            ? 'កំពុងដុត Blur Bar / ពណ៌ (GPU Turbo)'
+            : 'កំពុងនាំចេញវីដេអូ (GPU Turbo)';
         session = await runPass(hwCodecArgs, hwLabel);
         rc = await session.getReturnCode();
         if (isCancelled?.call() == true || ReturnCode.isCancel(rc)) {
@@ -1134,13 +1135,13 @@ class FfmpegService {
         }
       }
 
-      // Fast Path 2: Zero-Copy H.264 (`-c:v copy`, ~30x instant!) or ARM64 Turbo `libx264`
+      // Fast Path 2: Zero-Copy (`-c:v copy`, ~30x instant!) or ARM64 Turbo encode for overlay/resize
       if (session == null) {
         _throwIfCancelled(isCancelled);
         final swLabel = isZeroCopy
-            ? 'កំពុងនាំចេញ H.264 ភ្លាមៗ (Zero-Copy)'
-            : (isHevc
-                ? 'កំពុងបម្លែង H.265 → H.264 (Turbo)'
+            ? 'កំពុងនាំចេញរក្សាទំហំដើមភ្លាមៗ (Zero-Copy)'
+            : (hasOverlay
+                ? 'កំពុងដុត Blur Bar / ពណ៌ (Turbo)'
                 : 'កំពុងនាំចេញវីដេអូ (${format.shortLabel} Turbo)');
         session = await runPass(swCodecArgs, swLabel);
         rc = await session.getReturnCode();

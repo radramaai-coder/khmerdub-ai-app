@@ -1006,14 +1006,10 @@ class _EditorScreenState extends State<EditorScreen>
               ),
               const SizedBox(height: 4),
               Text(
-                project.isHevc
-                    ? 'រកឃើញ H.265 (${project.width}×${project.height}) → បម្លែង H.264 ultrafast ស្វ័យប្រវត្តិ • រក្សាទុកក្នុង Movies/KhmerDubAI/'
-                    : 'ទំហំដើម៖ ${project.width}×${project.height} • រក្សាទុកផ្ទាល់ក្នុង Gallery (Movies/KhmerDubAI/)',
+                'ទំហំដើម៖ ${project.width}×${project.height} • រក្សាទុកផ្ទាល់ក្នុង Gallery (Movies/KhmerDubAI/)',
                 style: TextStyle(
                   fontSize: 12.5,
-                  color: project.isHevc
-                      ? const Color(0xFFC4B5FD)
-                      : AppPalette.of(context).textSecondary,
+                  color: AppPalette.of(context).textSecondary,
                 ),
               ),
               const SizedBox(height: 14),

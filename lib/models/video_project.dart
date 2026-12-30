@@ -40,11 +40,11 @@ enum MergeResolutionMode {
   String get subtitle {
     switch (this) {
       case MergeResolutionMode.original:
-        return 'រក្សាទំហំដើមមិន Resize (បើ H.264 ដូចគ្នាប្រើ -c copy លឿនភ្លាមៗ • បើ H.265 បម្លែង H.264 ultrafast)';
+        return 'រក្សាទំហំ និង Codec ដើម មិន Resize (-c copy លឿនបំផុត)';
       case MergeResolutionMode.hd1080:
-        return 'បញ្ចូលជា 1080p H.264 (ultrafast)';
+        return 'បញ្ចូលជា 1080p (Full HD)';
       case MergeResolutionMode.hd720:
-        return 'បញ្ចូលជា 720p H.264 (ultrafast)';
+        return 'បញ្ចូលជា 720p (HD)';
     }
   }
 }
@@ -58,9 +58,9 @@ enum ExportFormat {
   String get title {
     switch (this) {
       case ExportFormat.hd1080:
-        return '1080p H.264 (Full HD)';
+        return '1080p (Full HD)';
       case ExportFormat.hd720:
-        return '720p H.264 (HD)';
+        return '720p (HD)';
       case ExportFormat.original:
         return 'រក្សាទំហំដើម (Original Resolution)';
       case ExportFormat.srtOnly:
@@ -71,9 +71,9 @@ enum ExportFormat {
   String get shortLabel {
     switch (this) {
       case ExportFormat.hd1080:
-        return '1080p H.264';
+        return '1080p';
       case ExportFormat.hd720:
-        return '720p H.264';
+        return '720p';
       case ExportFormat.original:
         return 'រក្សាទំហំដើម (Original Resolution)';
       case ExportFormat.srtOnly:
@@ -84,11 +84,11 @@ enum ExportFormat {
   String get subtitle {
     switch (this) {
       case ExportFormat.hd1080:
-        return 'ច្បាស់កម្រិតខ្ពស់ 1080p • ត្រូវគ្នាគ្រប់ទូរស័ព្ទ (libx264 ultrafast)';
+        return 'ច្បាស់កម្រិតខ្ពស់ 1080p (Full HD)';
       case ExportFormat.hd720:
-        return 'ទំហំតូច នាំចេញលឿន 720p • H.264 (libx264 ultrafast)';
+        return 'ទំហំតូច នាំចេញលឿន 720p (HD)';
       case ExportFormat.original:
-        return 'រក្សាទំហំ width×height និងសមាមាត្រដើម (គ្មាន Resize • បើ H.265 បម្លែងជា H.264 ultrafast)';
+        return 'រក្សាទំហំ width×height និង Codec ដើម លឿនបំផុត (-c:v copy)';
       case ExportFormat.srtOnly:
         return 'រក្សាទុកតែឯកសារអក្សររត់ខ្មែរ (.srt)';
     }
@@ -259,11 +259,11 @@ class VideoProject {
 
   String get codecBadge {
     if (isHevc) {
-      return 'H.265 -> H.264';
+      return '$resolutionTag HEVC';
     }
     final normalized = sourceCodec.toLowerCase();
     if (normalized.contains('264') || normalized.contains('avc')) {
-      return '$resolutionTag H.264';
+      return '$resolutionTag Original';
     }
     return '$resolutionTag ${sourceCodec.toUpperCase()}';
   }

@@ -184,7 +184,7 @@ class BatchScreen extends StatelessWidget {
               // Toggle 1: Auto Export
               _ControlSwitchRow(
                 title: 'នាំចេញស្វ័យប្រវត្តិ (Auto Export)',
-                subtitle: 'Export H.264 ស្វ័យប្រវត្តិបន្ទាប់ពីបង្កើតសំឡេងរួច',
+                subtitle: 'Export រក្សាទំហំដើមស្វ័យប្រវត្តិបន្ទាប់ពីបង្កើតសំឡេងរួច',
                 value: settings.autoExportBatch,
                 onChanged: state.isBatchRunning
                     ? null

@@ -558,6 +558,7 @@ class AppState extends ChangeNotifier {
         audioMode: working.originalAudioMode,
         noVocalsWavPath: working.checkpoint.noVocalsWavPath,
         backgroundAudioVolume: _settings.backgroundAudioVolume,
+        speechRestoreDelayMs: _settings.speechRestoreDelayMs,
       );
       final latest = _projects.firstWhere(
         (p) => p.id == working.id,
@@ -1126,6 +1127,7 @@ class AppState extends ChangeNotifier {
             audioMode: updatedProj.originalAudioMode,
             noVocalsWavPath: updatedProj.checkpoint.noVocalsWavPath,
             backgroundAudioVolume: _settings.backgroundAudioVolume,
+        speechRestoreDelayMs: _settings.speechRestoreDelayMs,
             isCancelled: () => _editorCancelRequested,
             onProgress: (p, status) {
               _editorProgress = 0.86 + (p.clamp(0.0, 1.0) * 0.13);
@@ -1692,6 +1694,7 @@ class AppState extends ChangeNotifier {
           audioMode: workingProj.originalAudioMode,
           noVocalsWavPath: workingProj.checkpoint.noVocalsWavPath,
           backgroundAudioVolume: _settings.backgroundAudioVolume,
+        speechRestoreDelayMs: _settings.speechRestoreDelayMs,
           videoOverlay: _settings.videoOverlay,
           isCancelled: () => _editorCancelRequested,
           onProgress: (p, status) {
@@ -2083,9 +2086,7 @@ class AppState extends ChangeNotifier {
               exportedPath = project.exportedVideoPath!;
               updateItem(BatchStage.exporting, 0.95, 'ប្រើឯកសារ Export រួចហើយ...');
             } else {
-              final batchAudioMode = _settings.removeOriginalVoiceOnExport
-                  ? OriginalAudioMode.removeVocalsOnly
-                  : OriginalAudioMode.ducking20;
+              final batchAudioMode = _settings.defaultOriginalAudioMode;
               if (batchAudioMode == OriginalAudioMode.removeVocalsOnly &&
                   !project.checkpoint.hasValidNoVocalsWav) {
                 currentStep = PipelineStep.vocalRemoval;
@@ -2124,6 +2125,7 @@ class AppState extends ChangeNotifier {
                   audioMode: batchAudioMode,
                   noVocalsWavPath: project.checkpoint.noVocalsWavPath,
                   backgroundAudioVolume: _settings.backgroundAudioVolume,
+        speechRestoreDelayMs: _settings.speechRestoreDelayMs,
                   videoOverlay: _settings.videoOverlay,
                   isCancelled: () => _batchCancelRequested,
                   onProgress: (p, status) {

@@ -1375,64 +1375,104 @@ class _EditorScreenState extends State<EditorScreen>
                             ],
                           ),
                           const SizedBox(height: 8),
-                          Row(
+                          Column(
                             children: [
-                              for (final mode in OriginalAudioMode.values) ...[
-                                Expanded(
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(9),
-                                    onTap: isBusy
-                                        ? null
-                                        : () => state
-                                            .setActiveProjectOriginalAudioMode(
-                                              mode,
-                                            ),
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 140),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 7,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: project.originalAudioMode == mode
-                                            ? AppColors.primaryStart
-                                                .withValues(alpha: 0.24)
-                                            : AppPalette.of(context).background,
-                                        borderRadius: BorderRadius.circular(9),
-                                        border: Border.all(
-                                          color:
-                                              project.originalAudioMode == mode
-                                                  ? AppColors.primaryStart
-                                                  : AppPalette.of(context).border,
-                                          width:
-                                              project.originalAudioMode == mode
-                                                  ? 1.5
-                                                  : 1.0,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        mode.shortLabel,
-                                        textAlign: TextAlign.center,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight:
-                                              project.originalAudioMode == mode
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                          color:
-                                              project.originalAudioMode == mode
-                                                  ? const Color(0xFFE9D5FF)
-                                                  : AppPalette.of(context).textSecondary,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                              for (int rowStart = 0;
+                                  rowStart < OriginalAudioMode.values.length;
+                                  rowStart += 2) ...[
+                                Row(
+                                  children: [
+                                    for (int col = 0; col < 2; col++) ...[
+                                      if (rowStart + col <
+                                          OriginalAudioMode.values.length)
+                                        Expanded(
+                                          child: Builder(
+                                            builder: (context) {
+                                              final mode = OriginalAudioMode
+                                                  .values[rowStart + col];
+                                              final selected =
+                                                  project.originalAudioMode ==
+                                                      mode;
+                                              return InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(9),
+                                                onTap: isBusy
+                                                    ? null
+                                                    : () => state
+                                                        .setActiveProjectOriginalAudioMode(
+                                                          mode,
+                                                        ),
+                                                child: AnimatedContainer(
+                                                  duration: const Duration(
+                                                    milliseconds: 140,
+                                                  ),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 7,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: selected
+                                                        ? AppColors.primaryStart
+                                                            .withValues(
+                                                            alpha: 0.22,
+                                                          )
+                                                        : AppPalette.of(context)
+                                                            .background,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      9,
+                                                    ),
+                                                    border: Border.all(
+                                                      color: selected
+                                                          ? AppColors
+                                                              .primaryStart
+                                                          : AppPalette.of(
+                                                              context,
+                                                            ).border,
+                                                      width:
+                                                          selected ? 1.5 : 1.0,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    mode.shortLabel,
+                                                    textAlign: TextAlign.center,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: selected
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w500,
+                                                      color: selected
+                                                          ? (AppPalette.of(
+                                                              context,
+                                                            ).isDark
+                                                              ? const Color(
+                                                                  0xFFE9D5FF,
+                                                                )
+                                                              : AppColors
+                                                                  .primaryStart)
+                                                          : AppPalette.of(
+                                                              context,
+                                                            ).textSecondary,
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        )
+                                      else
+                                        const Expanded(child: SizedBox()),
+                                      if (col == 0) const SizedBox(width: 6),
+                                    ],
+                                  ],
                                 ),
-                                if (mode != OriginalAudioMode.values.last)
-                                  const SizedBox(width: 6),
+                                if (rowStart + 2 <
+                                    OriginalAudioMode.values.length)
+                                  const SizedBox(height: 6),
                               ],
                             ],
                           ),

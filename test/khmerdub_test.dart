@@ -1577,6 +1577,22 @@ void main() {
       expect(filter, isNot(contains('volume=0.32')));
       expect(filter, endsWith('[orig]'));
       expect(OriginalAudioMode.muteSpeechKeep100Bg.title, contains('100%'));
+
+      // Verify configurable 1.0s (1000ms) restore delay holds 0% until 1s after speech ends
+      final filter1s = FfmpegService.buildSpeechZeroGate100BgFilter(
+        segs,
+        tailHoldMs: 1000,
+      );
+      expect(filter1s, contains('between(t,1.000,3.500)+between(t,5.000,7.200)'));
+
+      // AppSettings persists defaultOriginalAudioMode & speechRestoreDelayMs clamped 0..1000
+      const defaults = AppSettings();
+      expect(defaults.defaultOriginalAudioMode, equals(OriginalAudioMode.muteSpeechKeep100Bg));
+      expect(defaults.speechRestoreDelayMs, equals(1000));
+      final custom = defaults.copyWith(speechRestoreDelayMs: 650);
+      final restored = AppSettings.fromJson(custom.toJson());
+      expect(restored.speechRestoreDelayMs, equals(650));
+      expect(defaults.copyWith(speechRestoreDelayMs: 2500).speechRestoreDelayMs, equals(1000));
     });
   });
 }

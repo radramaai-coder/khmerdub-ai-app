@@ -734,6 +734,7 @@ class FfmpegService {
     OriginalAudioMode? audioMode,
     String? noVocalsWavPath,
     double backgroundAudioVolume = 0.32,
+    int speechRestoreDelayMs = 1000,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
@@ -827,7 +828,10 @@ class FfmpegService {
             '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
             '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
       } else if (effectiveMode == OriginalAudioMode.muteSpeechKeep100Bg) {
-        final zeroGateFilter = buildSpeechZeroGate100BgFilter(project.segments);
+        final zeroGateFilter = buildSpeechZeroGate100BgFilter(
+          project.segments,
+          tailHoldMs: speechRestoreDelayMs.clamp(0, 1000),
+        );
         cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
             '-filter_complex "$zeroGateFilter;'
             '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
@@ -899,6 +903,7 @@ class FfmpegService {
     OriginalAudioMode? audioMode,
     String? noVocalsWavPath,
     double backgroundAudioVolume = 0.32,
+    int speechRestoreDelayMs = 1000,
     VideoOverlaySettings? videoOverlay,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
@@ -1074,7 +1079,10 @@ class FfmpegService {
               '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]" '
               '$vMap -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else if (effectiveMode == OriginalAudioMode.muteSpeechKeep100Bg) {
-          final zeroGateFilter = buildSpeechZeroGate100BgFilter(project.segments);
+          final zeroGateFilter = buildSpeechZeroGate100BgFilter(
+            project.segments,
+            tailHoldMs: speechRestoreDelayMs.clamp(0, 1000),
+          );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
               '-filter_complex "$vPrefix$zeroGateFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'

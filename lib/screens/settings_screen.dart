@@ -547,6 +547,99 @@ class SettingsScreen extends StatelessWidget {
               ),
               const Divider(height: 20),
               Text(
+                'របៀបសំឡេងដើមគោល (Default Audio Mode)',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppPalette.of(context).textSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<OriginalAudioMode>(
+                initialValue: settings.defaultOriginalAudioMode,
+                dropdownColor: AppPalette.of(context).cardSurfaceElevated,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                items: OriginalAudioMode.values
+                    .map(
+                      (mode) => DropdownMenuItem<OriginalAudioMode>(
+                        value: mode,
+                        child: Text(
+                          mode.title,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (mode) {
+                  if (mode == null) return;
+                  state.updateSettings(
+                    settings.copyWith(defaultOriginalAudioMode: mode),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'រង់ចាំមុនភ្លេងដើមឡើងវិញ 100% (Max 1.0s)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppPalette.of(context).textPrimary,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryStart.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${(settings.speechRestoreDelayMs / 1000.0).toStringAsFixed(2)}s',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppPalette.of(context).isDark
+                            ? const Color(0xFFE9D5FF)
+                            : AppColors.primaryStart,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: settings.speechRestoreDelayMs.toDouble(),
+                min: 0,
+                max: 1000,
+                divisions: 20,
+                label:
+                    '${(settings.speechRestoreDelayMs / 1000.0).toStringAsFixed(2)}s',
+                onChanged: (val) => state.updateSettings(
+                  settings.copyWith(speechRestoreDelayMs: val.round()),
+                ),
+              ),
+              Text(
+                'ពេលតួអង្គនិយាយ សំឡេងដើមបិទដល់ 0% • ហួសកន្លែងនិយាយ រង់ចាំ ${(settings.speechRestoreDelayMs / 1000.0).toStringAsFixed(2)} វិនាទី ទើបភ្លេងដើមឡើងវិញ 100%។',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppPalette.of(context).textSecondary,
+                ),
+              ),
+              const Divider(height: 20),
+              Text(
                 'ទម្រង់ Export ដើម (រក្សាទំហំដើម លឿនបំផុត)',
                 style: TextStyle(
                   fontSize: 12.5,
@@ -964,20 +1057,26 @@ class _LocalModelCard extends StatelessWidget {
               runSpacing: 8,
               children: [
                 if (onDownload != null &&
-                    (!model.isInstalled || !model.builtInFallbackReady))
+                    (model.id == 'vocal_remover'
+                        ? !model.isInstalled
+                        : (!model.isInstalled || !model.builtInFallbackReady)))
                   OutlinedButton.icon(
                     onPressed: onDownload,
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFC4B5FD),
+                      foregroundColor: AppPalette.of(context).isDark
+                          ? const Color(0xFFC4B5FD)
+                          : AppColors.primaryStart,
                       side: BorderSide(
                         color: AppColors.primaryStart.withValues(alpha: 0.5),
                       ),
                     ),
                     icon: const Icon(Icons.download_rounded, size: 17),
                     label: Text(
-                      model.isInstalled
-                          ? 'Upgrade ទៅ SenseVoice HD (~228MB • ច្បាស់ជាង 5x)'
-                          : 'ទាញយក SenseVoice HD (~228MB • ច្បាស់បំផុត)',
+                      model.id == 'vocal_remover'
+                          ? 'ទាញយក UVR-MDX-NET-Inst_HQ_3.onnx (~63.7 MB)'
+                          : (model.isInstalled
+                              ? 'Upgrade ទៅ SenseVoice HD (~228MB • ច្បាស់ជាង 5x)'
+                              : 'ទាញយក SenseVoice HD (~228MB • ច្បាស់បំផុត)'),
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),

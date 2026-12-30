@@ -220,6 +220,8 @@ class AppSettings {
   final VocalRemoverEngine vocalRemoverEngine;
   final bool isDarkMode;
   final VideoOverlaySettings videoOverlay;
+  final OriginalAudioMode defaultOriginalAudioMode;
+  final int speechRestoreDelayMs; // 0..1000ms hold after speech before original audio returns 100%
 
   const AppSettings({
     this.transcribeEngine = TranscribeEngine.sherpaOnnx,
@@ -237,6 +239,8 @@ class AppSettings {
     this.vocalRemoverEngine = VocalRemoverEngine.uvrMdxNetHq3,
     this.isDarkMode = true,
     this.videoOverlay = const VideoOverlaySettings(),
+    this.defaultOriginalAudioMode = OriginalAudioMode.muteSpeechKeep100Bg,
+    this.speechRestoreDelayMs = 1000,
   });
 
   AppSettings copyWith({
@@ -255,6 +259,8 @@ class AppSettings {
     VocalRemoverEngine? vocalRemoverEngine,
     bool? isDarkMode,
     VideoOverlaySettings? videoOverlay,
+    OriginalAudioMode? defaultOriginalAudioMode,
+    int? speechRestoreDelayMs,
   }) {
     return AppSettings(
       transcribeEngine: transcribeEngine ?? this.transcribeEngine,
@@ -276,6 +282,10 @@ class AppSettings {
       vocalRemoverEngine: vocalRemoverEngine ?? this.vocalRemoverEngine,
       isDarkMode: isDarkMode ?? this.isDarkMode,
       videoOverlay: videoOverlay ?? this.videoOverlay,
+      defaultOriginalAudioMode:
+          defaultOriginalAudioMode ?? this.defaultOriginalAudioMode,
+      speechRestoreDelayMs:
+          (speechRestoreDelayMs ?? this.speechRestoreDelayMs).clamp(0, 1000),
     );
   }
 
@@ -295,6 +305,8 @@ class AppSettings {
         'vocalRemoverEngine': vocalRemoverEngine.name,
         'isDarkMode': isDarkMode,
         'videoOverlay': videoOverlay.toJson(),
+        'defaultOriginalAudioMode': defaultOriginalAudioMode.name,
+        'speechRestoreDelayMs': speechRestoreDelayMs,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -313,6 +325,12 @@ class AppSettings {
     final defaultExport = ExportFormat.values.firstWhere(
       (e) => e.name == exportName && e != ExportFormat.srtOnly,
       orElse: () => ExportFormat.original,
+    );
+    final audioModeName =
+        json['defaultOriginalAudioMode'] as String? ?? 'muteSpeechKeep100Bg';
+    final defaultAudioMode = OriginalAudioMode.values.firstWhere(
+      (e) => e.name == audioModeName,
+      orElse: () => OriginalAudioMode.muteSpeechKeep100Bg,
     );
     final rawKeys = json['geminiKeys'] as List<dynamic>? ?? const [];
     final rawOverlay = json['videoOverlay'];
@@ -343,6 +361,10 @@ class AppSettings {
       videoOverlay: rawOverlay is Map
           ? VideoOverlaySettings.fromJson(Map<String, dynamic>.from(rawOverlay))
           : const VideoOverlaySettings(),
+      defaultOriginalAudioMode: defaultAudioMode,
+      speechRestoreDelayMs:
+          ((json['speechRestoreDelayMs'] as num?)?.toInt() ?? 1000)
+              .clamp(0, 1000),
     );
   }
 }

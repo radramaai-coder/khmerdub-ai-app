@@ -22,6 +22,7 @@ import '../services/gallery_service.dart';
 import '../services/gemini_service.dart';
 import '../services/gender_ai_service.dart';
 import '../services/sherpa_onnx_service.dart';
+import '../services/srt_segmenter.dart';
 import '../services/storage_cleanup_service.dart';
 
 class PipelineStepException implements Exception {
@@ -395,6 +396,26 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Updates the adjustable background music/ambient volume (`0.0–1.0`),
+  /// persists it in settings, and refreshes Preview MP4 when voices exist.
+  void setBackgroundAudioVolume(double value, {bool rebuildPreview = false}) {
+    final clamped = value.clamp(0.0, 1.0);
+    _settings = _settings.copyWith(backgroundAudioVolume: clamped);
+    notifyListeners();
+    unawaited(_persistSettings());
+    if (rebuildPreview) {
+      final proj = activeProject;
+      if (proj != null &&
+          proj.hasGeneratedVoices &&
+          !_isGeneratingVoices &&
+          !_isExportingVideo) {
+        final cleared = proj.copyWith(clearPreviewVideoPath: true);
+        _replaceProject(cleared);
+        unawaited(_rebuildPreviewVideoQuietly(cleared));
+      }
+    }
+  }
+
   Future<void> _rebuildPreviewVideoQuietly(VideoProject proj) async {
     try {
       final previewPath = await ffmpegService.buildDubbedPreviewVideo(
@@ -402,6 +423,7 @@ class AppState extends ChangeNotifier {
         removeOriginalVoice: proj.removeOriginalVoice,
         keepBackgroundMusic: !proj.removeOriginalVoice,
         alignSpeechSpeedPreservePitch: _settings.alignSpeechSpeedPreservePitch,
+        backgroundAudioVolume: _settings.backgroundAudioVolume,
       );
       final latest = _projects.firstWhere(
         (p) => p.id == proj.id,
@@ -944,6 +966,7 @@ class AppState extends ChangeNotifier {
             keepBackgroundMusic: !updatedProj.removeOriginalVoice,
             alignSpeechSpeedPreservePitch:
                 _settings.alignSpeechSpeedPreservePitch,
+            backgroundAudioVolume: _settings.backgroundAudioVolume,
             isCancelled: () => _editorCancelRequested,
             onProgress: (p, status) {
               _editorProgress = 0.82 + (p.clamp(0.0, 1.0) * 0.17);
@@ -1176,6 +1199,93 @@ class AppState extends ChangeNotifier {
     _replaceProject(
       proj.copyWith(
         segments: nextSegs,
+        clearPreviewVideoPath: true,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
+  }
+
+  /// Deletes a single SRT segment card and re-indexes remaining phrases `1..N`.
+  void deleteSegment(String segmentId) {
+    final proj = activeProject;
+    if (proj == null) return;
+    if (_playingSegmentId == segmentId) {
+      unawaited(_segmentAudioPlayer.stop());
+      _playingSegmentId = null;
+    }
+    final remaining = proj.segments.where((s) => s.id != segmentId).toList();
+    final reindexed = List<SrtSegment>.generate(remaining.length, (i) {
+      return remaining[i].copyWith(index: i + 1);
+    });
+    final nextCompletedIds = proj.checkpoint.completedTtsSegmentIds
+        .where((id) => id != segmentId)
+        .toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: reindexed,
+        clearPreviewVideoPath: true,
+        checkpoint: proj.checkpoint.copyWith(
+          completedTtsSegmentIds: nextCompletedIds,
+          exportCompleted: false,
+        ),
+      ),
+    );
+  }
+
+  /// Splits a long SRT segment into 2 shorter phrases right in the Editor so
+  /// lip-sync timing stays tight and easy to manage.
+  void splitSegmentInHalf(String segmentId) {
+    final proj = activeProject;
+    if (proj == null) return;
+    final idx = proj.segments.indexWhere((s) => s.id == segmentId);
+    if (idx < 0) return;
+    final seg = proj.segments[idx];
+    final duration = seg.endMs - seg.startMs;
+    if (duration < 900) return;
+
+    final origParts = seg.originalText.trim().isNotEmpty
+        ? SrtSegmenter.splitTextIntoParts(seg.originalText.trim(), 2)
+        : const ['', ''];
+    final khParts = seg.khmerText.trim().isNotEmpty
+        ? SrtSegmenter.splitTextIntoParts(seg.khmerText.trim(), 2)
+        : const ['', ''];
+
+    final midMs = seg.startMs + (duration ~/ 2);
+    final first = seg.copyWith(
+      id: '${seg.id}_a_${DateTime.now().millisecondsSinceEpoch}',
+      endMs: midMs,
+      originalText: origParts.isNotEmpty ? origParts[0] : seg.originalText,
+      khmerText: khParts.isNotEmpty ? khParts[0] : seg.khmerText,
+      clearTtsAudioPath: true,
+      clearError: true,
+    );
+    final second = seg.copyWith(
+      id: '${seg.id}_b_${DateTime.now().millisecondsSinceEpoch}',
+      startMs: midMs,
+      originalText: origParts.length > 1 ? origParts[1] : '',
+      khmerText: khParts.length > 1 ? khParts[1] : '',
+      clearTtsAudioPath: true,
+      clearError: true,
+    );
+
+    final nextList = <SrtSegment>[
+      ...proj.segments.sublist(0, idx),
+      first,
+      second,
+      ...proj.segments.sublist(idx + 1),
+    ];
+    final reindexed = List<SrtSegment>.generate(nextList.length, (i) {
+      return nextList[i].copyWith(index: i + 1);
+    });
+    final nextCompletedIds = proj.checkpoint.completedTtsSegmentIds
+        .where((id) => id != segmentId)
+        .toList();
+    _replaceProject(
+      proj.copyWith(
+        segments: reindexed,
         clearPreviewVideoPath: true,
         checkpoint: proj.checkpoint.copyWith(
           completedTtsSegmentIds: nextCompletedIds,
@@ -1723,6 +1833,7 @@ class AppState extends ChangeNotifier {
                   keepBackgroundMusic: _settings.backgroundMusicBatch,
                   alignSpeechSpeedPreservePitch:
                       _settings.alignSpeechSpeedPreservePitch,
+                  backgroundAudioVolume: _settings.backgroundAudioVolume,
                   isCancelled: () => _batchCancelRequested,
                   onProgress: (p, status) {
                     if (_batchCancelRequested) return;

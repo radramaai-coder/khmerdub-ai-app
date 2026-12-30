@@ -288,7 +288,7 @@ class _EditorScreenState extends State<EditorScreen>
           EditorScreen.isOriginalAudioMutedAt(
             project.segments,
             posMs,
-            tailHoldMs: 1000,
+            tailHoldMs: 150,
           );
       _setVideoVolumeGuarded(_isMuted ? 0.0 : 1.0);
       return;
@@ -313,24 +313,22 @@ class _EditorScreenState extends State<EditorScreen>
     final isGatedMutedWindow = EditorScreen.isOriginalAudioMutedAt(
       project.segments,
       posMs,
-      tailHoldMs: 1000,
+      tailHoldMs: 150,
     );
     _isInSpokenDialogue = isGatedMutedWindow;
 
     final hasAnyDub = project.segments.any(
       (s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
     );
+    final bgVol = appState.settings.backgroundAudioVolume.clamp(0.0, 1.0);
 
     final double targetVideoVol;
     if (_isMuted) {
       targetVideoVol = 0.0;
     } else if (project.removeOriginalVoice && isGatedMutedWindow) {
-      targetVideoVol = 0.0;
-    } else if (_previewDubEnabled &&
-        hasAnyDub &&
-        !project.removeOriginalVoice &&
-        isGatedMutedWindow) {
-      targetVideoVol = 0.28;
+      targetVideoVol = bgVol * 0.15;
+    } else if (_previewDubEnabled && hasAnyDub) {
+      targetVideoVol = bgVol;
     } else {
       targetVideoVol = 1.0;
     }
@@ -930,46 +928,117 @@ class _EditorScreenState extends State<EditorScreen>
                   children: [
                     // Scrollable Remove Original Voice toggle (100% dialogue-only mute, 100% music/ambient/singing preserved!)
                     Container(
-                      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
                       decoration: BoxDecoration(
                         color: AppColors.cardSurface,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: AppColors.border),
                       ),
-                      child: Row(
+                      child: Column(
                         children: [
-                          const Icon(
-                            Icons.voice_over_off_rounded,
-                            size: 18,
-                            color: Color(0xFFA78BFA),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.voice_over_off_rounded,
+                                size: 18,
+                                color: Color(0xFFA78BFA),
+                              ),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'លុបសំឡេងនិយាយដើម (Remove Voice)',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      'កាត់សំឡេងតួអង្គដើមភ្លាមៗ (Mid-Side AI) • ភ្លេង/បរិយាកាសនៅរលូន',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                value: project.removeOriginalVoice,
+                                onChanged: (val) => state
+                                    .toggleActiveProjectRemoveOriginalVoice(val),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'លុបសំឡេងនិយាយដើម (Remove Voice)',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppColors.textPrimary,
+                          const Divider(height: 12, color: AppColors.border),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.graphic_eq_rounded,
+                                size: 16,
+                                color: Color(0xFF34D399),
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'សំឡេង Background',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                              Expanded(
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 7,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 14,
+                                    ),
+                                  ),
+                                  child: Slider(
+                                    value: state.settings.backgroundAudioVolume
+                                        .clamp(0.0, 1.0),
+                                    min: 0.0,
+                                    max: 1.0,
+                                    divisions: 20,
+                                    activeColor: const Color(0xFF10B981),
+                                    onChanged: (v) =>
+                                        state.setBackgroundAudioVolume(v),
+                                    onChangeEnd: (v) =>
+                                        state.setBackgroundAudioVolume(
+                                      v,
+                                      rebuildPreview: true,
+                                    ),
                                   ),
                                 ),
-                                Text(
-                                  'បាត់សំឡេងដើម 100% ពេលនិយាយ (+1s ក្រោយចប់ឃ្លា) • ភ្លេង/ច្រៀងនៅ 100%',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: AppColors.textSecondary,
+                              ),
+                              Container(
+                                width: 44,
+                                alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.background,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Text(
+                                  '${(state.settings.backgroundAudioVolume * 100).round()}%',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF34D399),
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          Switch(
-                            value: project.removeOriginalVoice,
-                            onChanged: (val) => state
-                                .toggleActiveProjectRemoveOriginalVoice(val),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -1399,6 +1468,10 @@ class _EditorScreenState extends State<EditorScreen>
                     onToggleGender: () => state.toggleSegmentGender(seg.id),
                     onSpeedChanged: (val) =>
                         state.updateSegmentSpeed(seg.id, val),
+                    onSplitTap: (seg.endMs - seg.startMs) >= 900
+                        ? () => state.splitSegmentInHalf(seg.id)
+                        : null,
+                    onDeleteTap: () => state.deleteSegment(seg.id),
                     onRetryTap: seg.errorMessage != null
                         ? () async {
                             try {
@@ -1826,6 +1899,8 @@ class _SrtSegmentCard extends StatefulWidget {
   final ValueChanged<String> onTextChanged;
   final VoidCallback onToggleGender;
   final ValueChanged<double> onSpeedChanged;
+  final VoidCallback? onSplitTap;
+  final VoidCallback? onDeleteTap;
   final VoidCallback? onRetryTap;
   final VoidCallback onPlayTap;
 
@@ -1838,6 +1913,8 @@ class _SrtSegmentCard extends StatefulWidget {
     required this.onTextChanged,
     required this.onToggleGender,
     required this.onSpeedChanged,
+    this.onSplitTap,
+    this.onDeleteTap,
     this.onRetryTap,
     required this.onPlayTap,
   });
@@ -1980,6 +2057,41 @@ class _SrtSegmentCardState extends State<_SrtSegmentCard> {
                   ),
                 ),
                 const Spacer(),
+                if (widget.onSplitTap != null) ...[
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'បំបែកឃ្លា #${seg.index} ជា ២ ឃ្លាខ្លី',
+                      color: const Color(0xFFC4B5FD),
+                      style: IconButton.styleFrom(
+                        backgroundColor: AppColors.background,
+                      ),
+                      onPressed: widget.onSplitTap,
+                      icon: const Icon(Icons.content_cut_rounded, size: 16),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                ],
+                if (widget.onDeleteTap != null) ...[
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      tooltip: 'លុបឃ្លា #${seg.index}',
+                      color: const Color(0xFFF87171),
+                      style: IconButton.styleFrom(
+                        backgroundColor:
+                            AppColors.danger.withValues(alpha: 0.12),
+                      ),
+                      onPressed: widget.onDeleteTap,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                ],
                 if (widget.onRetryTap != null) ...[
                   SizedBox(
                     width: 34,

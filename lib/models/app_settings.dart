@@ -76,6 +76,7 @@ class AppSettings {
   final bool autoExportBatch;
   final bool backgroundMusicBatch;
   final int parallelTtsConcurrency;
+  final double backgroundAudioVolume;
 
   const AppSettings({
     this.transcribeEngine = TranscribeEngine.sherpaOnnx,
@@ -89,6 +90,7 @@ class AppSettings {
     this.autoExportBatch = true,
     this.backgroundMusicBatch = false,
     this.parallelTtsConcurrency = 3,
+    this.backgroundAudioVolume = 0.32,
   });
 
   AppSettings copyWith({
@@ -103,6 +105,7 @@ class AppSettings {
     bool? autoExportBatch,
     bool? backgroundMusicBatch,
     int? parallelTtsConcurrency,
+    double? backgroundAudioVolume,
   }) {
     return AppSettings(
       transcribeEngine: transcribeEngine ?? this.transcribeEngine,
@@ -119,6 +122,8 @@ class AppSettings {
       backgroundMusicBatch: backgroundMusicBatch ?? this.backgroundMusicBatch,
       parallelTtsConcurrency:
           (parallelTtsConcurrency ?? this.parallelTtsConcurrency).clamp(2, 3),
+      backgroundAudioVolume:
+          (backgroundAudioVolume ?? this.backgroundAudioVolume).clamp(0.0, 1.0),
     );
   }
 
@@ -134,6 +139,7 @@ class AppSettings {
         'autoExportBatch': autoExportBatch,
         'backgroundMusicBatch': backgroundMusicBatch,
         'parallelTtsConcurrency': parallelTtsConcurrency,
+        'backgroundAudioVolume': backgroundAudioVolume,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -142,10 +148,10 @@ class AppSettings {
       (e) => e.name == engineName,
       orElse: () => TranscribeEngine.sherpaOnnx,
     );
-    final exportName = json['defaultExportFormat'] as String? ?? 'hd1080';
+    final exportName = json['defaultExportFormat'] as String? ?? 'original';
     final defaultExport = ExportFormat.values.firstWhere(
       (e) => e.name == exportName && e != ExportFormat.srtOnly,
-      orElse: () => ExportFormat.hd1080,
+      orElse: () => ExportFormat.original,
     );
     final rawKeys = json['geminiKeys'] as List<dynamic>? ?? const [];
     return AppSettings(
@@ -167,6 +173,9 @@ class AppSettings {
       backgroundMusicBatch: json['backgroundMusicBatch'] as bool? ?? false,
       parallelTtsConcurrency:
           ((json['parallelTtsConcurrency'] as num?)?.toInt() ?? 3).clamp(2, 3),
+      backgroundAudioVolume:
+          ((json['backgroundAudioVolume'] as num?)?.toDouble() ?? 0.32)
+              .clamp(0.0, 1.0),
     );
   }
 }

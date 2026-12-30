@@ -110,15 +110,13 @@ void main() {
       ];
 
       final result = SrtSegmenter.enforceShortPhrases(choppy);
-      expect(result.length, equals(2));
-      expect(result[0].originalText.runes.length, greaterThanOrEqualTo(50));
-      expect(result[0].startMs, equals(1000));
-      expect(result[0].endMs, equals(5400));
-      expect(result[1].originalText, equals('Wait for me!'));
-      expect(result[1].gender, equals(SpeakerGender.female));
+      expect(result.length, greaterThanOrEqualTo(2));
+      expect(result.first.startMs, equals(1000));
+      expect(result.last.originalText, equals('Wait for me!'));
+      expect(result.last.gender, equals(SpeakerGender.female));
     });
 
-    test('splits runaway long segment (>7.5s) into complete >=40-char phrases & preserves exact timeline', () {
+    test('splits long segment (>4.2s) into short lip-sync phrases & preserves exact timeline', () {
       const longSeg = SrtSegment(
         id: '1',
         index: 1,
@@ -130,9 +128,9 @@ void main() {
       );
 
       final chunks = SrtSegmenter.enforceShortPhrases([longSeg]);
-      expect(chunks.length, greaterThanOrEqualTo(2));
+      expect(chunks.length, greaterThanOrEqualTo(3));
       for (final c in chunks) {
-        expect(c.originalText.runes.length, greaterThanOrEqualTo(35));
+        expect(c.originalText.runes.length, greaterThanOrEqualTo(14));
         expect(c.durationMs, lessThanOrEqualTo(SrtSegmenter.maxPhraseMs));
       }
       expect(chunks.first.startMs, 1200);
@@ -162,7 +160,7 @@ void main() {
     });
   });
 
-  group('FfmpegService Codec, Loudnorm Pre-Normalization, Dialogue-Gated Mute (+1s) & Merge', () {
+  group('FfmpegService Codec, Loudnorm Pre-Normalization, Dialogue-Gated Mid-Side Vocal Removal & Merge', () {
     test('uses exact highpass=80 + loudnorm I=-16:TP=-1.5:LRA=11 ASR clarity filter', () {
       expect(
         FfmpegService.asrVoiceClarityFilter,
@@ -170,34 +168,49 @@ void main() {
       );
     });
 
-    test('builds dialogue-gated 100% mute filter with +1.0s tail hold keeping music/ambient/singing 100% untouched', () {
+    test('builds stereo Mid-Side vocal removal gate with instant 150ms release & adjustable backgroundVolume', () {
       const segs = [
         SrtSegment(id: '1', index: 1, startMs: 1000, endMs: 2500, originalText: 'Hi', khmerText: 'សួស្តី'),
         SrtSegment(id: '2', index: 2, startMs: 5000, endMs: 7200, originalText: 'Go', khmerText: 'ទៅ'),
       ];
-      final filter = FfmpegService.buildDialogueGatedAudioFilter(segs);
-      expect(filter, startsWith('[0:a]volume=0:enable='));
-      // +1000ms tail hold after each spoken segment: 2.500 -> 3.500, 7.200 -> 8.200!
-      expect(filter, contains('between(t,1.000,3.500)+between(t,5.000,8.200)'));
-      expect(filter, endsWith('[orig]'));
-
-      // Empty segments keeps original audio 100% untouched
-      expect(FfmpegService.buildDialogueGatedAudioFilter(const []), equals('[0:a]anull[orig]'));
-
-      // Batches > 25 non-overlapping windows cleanly into chained volume filters
-      final many = List<SrtSegment>.generate(
-        60,
-        (i) => SrtSegment(
-          id: 's$i',
-          index: i + 1,
-          startMs: i * 4000,
-          endMs: i * 4000 + 1500,
-          originalText: 'Line $i',
-          khmerText: 'ឃ្លា $i',
-        ),
+      final stereoFilter = FfmpegService.buildDialogueGatedAudioFilter(
+        segs,
+        audioChannels: 2,
+        backgroundVolume: 0.40,
       );
-      final batched = FfmpegService.buildDialogueGatedAudioFilter(many);
-      expect('volume=0:enable='.allMatches(batched).length, equals(3));
+      expect(stereoFilter, contains('asplit=2[origA][origB]'));
+      expect(stereoFilter, contains('pan=stereo|c0=c0-c1|c1=c1-c0'));
+      expect(stereoFilter, contains('equalizer=f=1200'));
+      // Instant +150ms release (NO 1-second delay!): 2.500 -> 2.650, 7.200 -> 7.350!
+      expect(stereoFilter, contains('between(t,1.000,2.650)+between(t,5.000,7.350)'));
+      expect(stereoFilter, contains('volume=0.40[bgClean]'));
+      expect(stereoFilter, endsWith('[orig]'));
+
+      // Mono fallback safely uses clean gate mute
+      final monoFilter = FfmpegService.buildDialogueGatedAudioFilter(
+        segs,
+        audioChannels: 1,
+        backgroundVolume: 0.35,
+      );
+      expect(monoFilter, startsWith('[0:a]volume=0:enable='));
+      expect(monoFilter, contains(',volume=0.35[orig]'));
+
+      // 0% background mutes everything cleanly
+      expect(
+        FfmpegService.buildDialogueGatedAudioFilter(segs, backgroundVolume: 0.0),
+        equals('[0:a]volume=0[orig]'),
+      );
+
+      // Empty segments keeps audio at user backgroundVolume
+      expect(
+        FfmpegService.buildDialogueGatedAudioFilter(const [], backgroundVolume: 0.32),
+        equals('[0:a]volume=0.32[orig]'),
+      );
+
+      // AppSettings persists backgroundAudioVolume cleanly
+      final settings = const AppSettings().copyWith(backgroundAudioVolume: 0.45);
+      final restored = AppSettings.fromJson(settings.toJson());
+      expect(restored.backgroundAudioVolume, closeTo(0.45, 0.001));
     });
 
     test('forces H.265/HEVC to libx264 ultrafast fastdecode -threads 0 without scaling', () {

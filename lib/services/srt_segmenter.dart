@@ -9,13 +9,13 @@ class SrtSegmenter {
   /// - `minPhraseMs = 450` still preserves genuinely isolated 1–2 word replies.
   /// - `maxPhraseMs = 7500` / `maxPhraseChars = 105` splits only runaway monologues.
   static const int minPhraseMs = 450;
-  static const int targetPhraseMs = 4500;
-  static const int maxPhraseMs = 7500;
-  static const int minTargetChars = 40;
-  static const int idealTargetChars = 50;
-  static const int maxPhraseChars = 105;
-  static const int maxMergeGapMs = 450;
-  static const int pauseSplitThresholdMs = 850;
+  static const int targetPhraseMs = 2600;
+  static const int maxPhraseMs = 4200;
+  static const int minTargetChars = 14;
+  static const int idealTargetChars = 28;
+  static const int maxPhraseChars = 60;
+  static const int maxMergeGapMs = 260;
+  static const int pauseSplitThresholdMs = 550;
 
   static final RegExp _pureBracketedCue = RegExp(
     r'^[\s\(\[\{（【<♪♫🎵🎶\*]+[^\)\]\}\）】>]*[\)\]\}\）】>♪♫🎵🎶\*\s]+$',

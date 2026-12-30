@@ -453,23 +453,29 @@ class FfmpegService {
     return MergeStrategy.originalTranscodeMatchFirst;
   }
 
-  /// Builds a dialogue-gated FFmpeg audio filter graph (`[orig]` output pad)
-  /// that mutes the original video audio **100% (`volume=0`) ONLY during spoken
-  /// character dialogue segments PLUS a [tailHoldMs] (`1000ms` = 1 full second)
-  /// hold after dialogue ends**, then immediately restores original music,
-  /// ambient sound effects, and singing to **100% (`volume=1.0`)**!
-  ///
-  /// - Overlapping or near-adjacent windows (`<= mergeGapMs`) are merged into
-  ///   clean continuous mute spans so there are no micro-clicks between phrases.
-  /// - Windows are batched (`maxWindowsPerFilter` per chained `volume` filter)
-  ///   so even long movies with hundreds of lines never overflow FFmpeg's
-  ///   expression parser.
+  /// Builds an advanced dialogue-gated FFmpeg audio filter graph (`[orig]` output pad)
+  /// with **zero 1-second delay** (default [tailHoldMs] = `150ms` instant release):
+  /// - **Stereo (`audioChannels >= 2`)**: Splits original audio into:
+  ///   1. Non-dialogue background (`music/ambient/SFX`) kept cleanly at [backgroundVolume].
+  ///   2. Dialogue-only **Mid-Side Vocal Removal + Speech-Band Notch**
+  ///      (`pan=stereo|c0=c0-c1|c1=c1-c0` + `1200Hz`/`2400Hz` EQ cut) so the
+  ///      original actor's center-panned voice disappears while stereo BGM stays alive!
+  /// - **Mono (`audioChannels < 2`)**: Safely mutes (`volume=0`) only during dialogue
+  ///   windows (+ `150ms`) and restores [backgroundVolume] immediately after.
   static String buildDialogueGatedAudioFilter(
     List<SrtSegment> segments, {
-    int tailHoldMs = 1000,
+    int tailHoldMs = 150,
     int mergeGapMs = 50,
     int maxWindowsPerFilter = 25,
+    int audioChannels = 2,
+    double backgroundVolume = 0.32,
   }) {
+    final bgVol = backgroundVolume.clamp(0.0, 1.0);
+    final bgStr = bgVol.toStringAsFixed(2);
+    if (bgVol <= 0.005) {
+      return '[0:a]volume=0[orig]';
+    }
+
     final validWindows = <(int, int)>[];
     for (final seg in segments) {
       if (seg.endMs > seg.startMs) {
@@ -478,7 +484,7 @@ class FfmpegService {
       }
     }
     if (validWindows.isEmpty) {
-      return '[0:a]anull[orig]';
+      return '[0:a]volume=$bgStr[orig]';
     }
 
     validWindows.sort((a, b) => a.$1.compareTo(b.$1));
@@ -496,8 +502,8 @@ class FfmpegService {
       }
     }
 
-    final batchFilters = <String>[];
     final step = maxWindowsPerFilter.clamp(1, 50);
+    final windowExprs = <String>[];
     for (int i = 0; i < merged.length; i += step) {
       final batch = merged.sublist(i, math.min(i + step, merged.length));
       final expr = batch
@@ -506,10 +512,29 @@ class FfmpegService {
                 'between(t,${(w.$1 / 1000.0).toStringAsFixed(3)},${(w.$2 / 1000.0).toStringAsFixed(3)})',
           )
           .join('+');
-      batchFilters.add("volume=0:enable='$expr'");
+      windowExprs.add(expr);
     }
 
-    return '[0:a]${batchFilters.join(',')}[orig]';
+    // Mono fallback: clean gate mute during dialogue windows, instant restore outside.
+    if (audioChannels < 2) {
+      final gateFilters = windowExprs.map((e) => "volume=0:enable='$e'").join(',');
+      return '[0:a]$gateFilters,volume=$bgStr[orig]';
+    }
+
+    // Stereo Studio Vocal-Removal Gate:
+    // - Full audio muted during dialogue windows (`[bgClean]`),
+    // - Mid-Side canceled + vocal-band-suppressed side track active ONLY during dialogue windows (`[bgSide]`),
+    // - Mixed seamlessly and scaled to user's adjustable backgroundVolume!
+    final bgMuteGates = windowExprs.map((e) => "volume=0:enable='$e'").join(',');
+    final sideEnableGates =
+        windowExprs.map((e) => "volume=0:enable='not($e)'").join(',');
+    final sideVolStr = (bgVol * 0.72).toStringAsFixed(2);
+    return '[0:a]asplit=2[origA][origB];'
+        '[origA]$bgMuteGates,volume=$bgStr[bgClean];'
+        '[origB]pan=stereo|c0=c0-c1|c1=c1-c0,highpass=f=110,'
+        'equalizer=f=1200:t=q:w=1.2:g=-14,equalizer=f=2400:t=q:w=1.5:g=-12,'
+        '$sideEnableGates,volume=$sideVolStr[bgSide];'
+        '[bgClean][bgSide]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[orig]';
   }
 
   /// Checks whether a dubbed audio track exists on disk and contains audio data.
@@ -538,6 +563,7 @@ class FfmpegService {
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    double backgroundAudioVolume = 0.32,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
@@ -583,7 +609,7 @@ class FfmpegService {
         segments: voicedSegments,
         totalDurationMs: math.max(
           probe.durationMs,
-          voicedSegments.map((s) => s.endMs).reduce(math.max) + 1000,
+          voicedSegments.map((s) => s.endMs).reduce(math.max) + 500,
         ),
         alignSpeechSpeedPreservePitch: alignSpeechSpeedPreservePitch,
         isCancelled: isCancelled,
@@ -606,7 +632,11 @@ class FfmpegService {
             '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
             '-map 0:v:0 -map "[dub]" -shortest $audioOut ${_quote(outPath)}';
       } else if (removeOriginalVoice) {
-        final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
+        final gatedFilter = buildDialogueGatedAudioFilter(
+          project.segments,
+          audioChannels: probe.audioChannels,
+          backgroundVolume: backgroundAudioVolume,
+        );
         cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
             '-filter_complex "$gatedFilter;'
             '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
@@ -614,7 +644,7 @@ class FfmpegService {
             '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
             '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
       } else {
-        final origVolume = keepBackgroundMusic ? 0.28 : 0.35;
+        final origVolume = backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
         cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
             '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
             '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
@@ -670,6 +700,7 @@ class FfmpegService {
     required bool removeOriginalVoice,
     required bool keepBackgroundMusic,
     required bool alignSpeechSpeedPreservePitch,
+    double backgroundAudioVolume = 0.32,
     bool Function()? isCancelled,
     void Function(double progress, String status)? onProgress,
   }) async {
@@ -756,7 +787,7 @@ class FfmpegService {
           segments: voicedSegments,
           totalDurationMs: math.max(
             probe.durationMs,
-            voicedSegments.map((s) => s.endMs).reduce(math.max) + 1000,
+            voicedSegments.map((s) => s.endMs).reduce(math.max) + 500,
           ),
           alignSpeechSpeedPreservePitch: alignSpeechSpeedPreservePitch,
           isCancelled: isCancelled,
@@ -784,7 +815,11 @@ class FfmpegService {
             return '$preInput -i ${_quote(project.videoPath)} -map 0:v:0 -an '
                 '$codecArgs -avoid_negative_ts make_zero -movflags +faststart ${_quote(outPath)}';
           } else if (removeOriginalVoice && project.segments.isNotEmpty) {
-            final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
+            final gatedFilter = buildDialogueGatedAudioFilter(
+              project.segments,
+              audioChannels: probe.audioChannels,
+              backgroundVolume: backgroundAudioVolume,
+            );
             return '$preInput -i ${_quote(project.videoPath)} '
                 '-filter_complex "$gatedFilter;[orig]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[origSync]" '
                 '-map 0:v:0 -map "[origSync]" $codecArgs $audioOut ${_quote(outPath)}';
@@ -797,9 +832,12 @@ class FfmpegService {
               '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
               '-map 0:v:0 -map "[dub]" $codecArgs -shortest $audioOut ${_quote(outPath)}';
         } else if (removeOriginalVoice) {
-          // Dialogue-gated 100% mute during spoken dialogue (+1s hold), 100% original audio
-          // everywhere else (music, ambient SFX, singing), PTS-locked to 00:00.000!
-          final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
+          // Dialogue-gated Mid-Side vocal removal + instant 150ms release, PTS-locked!
+          final gatedFilter = buildDialogueGatedAudioFilter(
+            project.segments,
+            audioChannels: probe.audioChannels,
+            backgroundVolume: backgroundAudioVolume,
+          );
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
               '-filter_complex "$gatedFilter;'
               '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
@@ -807,7 +845,8 @@ class FfmpegService {
               '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
               '-map 0:v:0 -map "[aout]" $codecArgs $audioOut ${_quote(outPath)}';
         } else {
-          final origVolume = keepBackgroundMusic ? 0.28 : 0.35;
+          final origVolume =
+              backgroundAudioVolume.clamp(0.0, 1.0).toStringAsFixed(2);
           return '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack!)} '
               '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
               '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'

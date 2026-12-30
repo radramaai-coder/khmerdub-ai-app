@@ -777,7 +777,7 @@ class AppState extends ChangeNotifier {
     if (project.checkpoint.genderCompleted && project.segments.isNotEmpty) {
       onStatus(0.55, 'រំលង Gender AI (មាន Checkpoint រួចហើយ)');
     } else {
-      onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI កំពុងវិភាគភេទ [ប្រុស]/[ស្រី] (YIN + Formant)...');
+      onStatus(0.48, 'ជំហាន ២/៣៖ Gender AI & បំបែកពេលប្តូរតួអង្គ [ប្រុស]/[ស្រី]...');
       try {
         final gendered = await RetryHelper.runWithAutoRetry(
           (_) => genderAiService.detectGendersForSegments(
@@ -785,6 +785,7 @@ class AppState extends ChangeNotifier {
             segments: project.segments,
             hasNeuralPrior:
                 _settings.transcribeEngine == TranscribeEngine.geminiAi,
+            splitOnSpeakerChanges: true,
           ),
           isCancelled: isCancelled,
           onRetry: (n, max, _) =>

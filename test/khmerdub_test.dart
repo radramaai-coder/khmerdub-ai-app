@@ -1159,6 +1159,60 @@ void main() {
       );
       expect(kept.length, equals(1));
     });
+
+    test('v2.2.0 splits back-to-back Male -> Female speaker switch even with 0ms gap and ignores same-speaker intonation', () {
+      const sr = 16000;
+      const totalSec = 4;
+      final pcm = List<double>.filled(totalSec * sr, 0.0);
+
+      // First 2.0s: Male (115 Hz + harmonics), immediately followed by Female (230 Hz + brightness) at 2.0s (0ms gap!)
+      for (int i = 0; i < 2 * sr; i++) {
+        pcm[i] =
+            0.35 * math.sin(2 * math.pi * 115 * i / sr) +
+            0.18 * math.sin(2 * math.pi * 230 * i / sr);
+      }
+      for (int i = 2 * sr; i < 4 * sr; i++) {
+        pcm[i] =
+            0.35 * math.sin(2 * math.pi * 230 * i / sr) +
+            0.15 * math.sin(2 * math.pi * 2150 * i / sr);
+      }
+
+      const gluedTurn = SrtSegment(
+        id: 'seg_mix',
+        index: 1,
+        startMs: 0,
+        endMs: 4000,
+        originalText: '你今天去哪里呀？我马上就回家了。',
+        khmerText: '',
+        gender: SpeakerGender.male,
+      );
+
+      final split = GenderAiService.splitSegmentsBySpeakerChangePcm(
+        pcmSamples: pcm,
+        segments: const [gluedTurn],
+        sampleRate: sr,
+      );
+      expect(split.length, equals(2));
+      expect(split[0].gender, equals(SpeakerGender.male));
+      expect(split[0].endMs, inInclusiveRange(1850, 2150));
+      expect(split[1].gender, equals(SpeakerGender.female));
+      expect(split[1].startMs, inInclusiveRange(1850, 2150));
+
+      // Single male speaker changing emotional pitch slightly (115 Hz -> 132 Hz) must NOT split!
+      final singleMale = List<double>.filled(totalSec * sr, 0.0);
+      for (int i = 0; i < 2 * sr; i++) {
+        singleMale[i] = 0.35 * math.sin(2 * math.pi * 115 * i / sr);
+      }
+      for (int i = 2 * sr; i < 4 * sr; i++) {
+        singleMale[i] = 0.35 * math.sin(2 * math.pi * 132 * i / sr);
+      }
+      final unsplit = GenderAiService.splitSegmentsBySpeakerChangePcm(
+        pcmSamples: singleMale,
+        segments: const [gluedTurn],
+        sampleRate: sr,
+      );
+      expect(unsplit.length, equals(1));
+    });
   });
 
   group('KhmerDub AI Widget Smoke Tests', () {

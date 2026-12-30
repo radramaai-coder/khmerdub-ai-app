@@ -76,15 +76,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (v1.11.0)
+      - name: Publish APK to GitHub Release (v2.0.0)
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.11.0 >/dev/null 2>&1; then
-            gh release upload v1.11.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --clobber
           else
-            gh release create v1.11.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-              --title "KhmerDub AI v1.11.0 (arm64-v8a APK)" \
-              --notes "KhmerDub AI v1.11.0: Precision minute/second dubbing timeline sync — measured 10ms acoustic speech anchors injected into 1-minute Gemini chunks + ±500ms onset/offset snap, pure-Dart MPEG MP3 duration measurement, 40ms high-frequency Live Preview sync with 60ms lookahead & playback-rate alignment matching Export 100%, and PTS-locked zero-drift FFmpeg audio/video mixing with hard non-overlap slot clamping."
+            gh release create v2.0.0 build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+              --title "KhmerDub AI v2.0.0 (arm64-v8a APK)" \
+              --notes "KhmerDub AI v2.0.0: Strict lip-onset speech capture (zero early voice before mouth opens), automatic baked dubbed Preview MP4 right after voice generation for frame-accurate preview before Export, ultra-fast Direct H.264 Export (instant zero-copy reuse of Preview MP4 when H.264), and real video dimensions (rotation-aware) + file size (MB) shown in Auto Merge."
           fi

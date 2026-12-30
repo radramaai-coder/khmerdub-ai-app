@@ -42,6 +42,7 @@ class VideoProbeInfo {
   final int durationMs;
   final bool hasAudio;
   final int audioChannels;
+  final int fileSizeBytes;
 
   const VideoProbeInfo({
     required this.codec,
@@ -50,6 +51,7 @@ class VideoProbeInfo {
     required this.durationMs,
     this.hasAudio = true,
     this.audioChannels = 2,
+    this.fileSizeBytes = 0,
   });
 
   bool get isHevc {
@@ -64,6 +66,19 @@ class VideoProbeInfo {
   bool get isH264 {
     final c = codec.toLowerCase();
     return c == 'h264' || c.contains('avc') || c.contains('264');
+  }
+
+  String get formattedDimensions => '$width×$height';
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '0 MB';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 }
 
@@ -89,17 +104,27 @@ class FfmpegService {
     return _cachedHasMediaCodecH264!;
   }
 
-  /// Inspects video codec, dimensions, duration, and audio channels via [FFprobeKit].
+  /// Inspects video codec, true display dimensions (respecting 90°/270° portrait
+  /// rotation metadata), duration, audio channels, and exact file size via [FFprobeKit].
   Future<VideoProbeInfo> probeVideo(String videoPath) async {
+    int fileSizeBytes = 0;
+    try {
+      final f = File(videoPath);
+      if (await f.exists()) {
+        fileSizeBytes = await f.length();
+      }
+    } catch (_) {}
+
     try {
       final session = await FFprobeKit.getMediaInformation(videoPath);
       final info = session.getMediaInformation();
       if (info == null) {
-        return const VideoProbeInfo(
+        return VideoProbeInfo(
           codec: 'h264',
           width: 1920,
           height: 1080,
           durationMs: 0,
+          fileSizeBytes: fileSizeBytes,
         );
       }
 
@@ -115,6 +140,28 @@ class FfmpegService {
           codec = stream.getCodec() ?? 'h264';
           width = stream.getWidth() ?? 1920;
           height = stream.getHeight() ?? 1080;
+
+          // Respect portrait/landscape rotation metadata so vertical videos show real width×height (e.g. 1080×1920)!
+          final props = stream.getAllProperties();
+          int rotation = 0;
+          final tags = props?['tags'];
+          if (tags is Map && tags['rotate'] != null) {
+            rotation = int.tryParse(tags['rotate'].toString()) ?? 0;
+          }
+          if (rotation == 0 && props?['side_data_list'] is List) {
+            for (final sd in (props!['side_data_list'] as List)) {
+              if (sd is Map && sd['rotation'] != null) {
+                rotation = (double.tryParse(sd['rotation'].toString()) ?? 0).round();
+                if (rotation != 0) break;
+              }
+            }
+          }
+          final absRot = rotation.abs() % 360;
+          if (absRot == 90 || absRot == 270) {
+            final tmp = width;
+            width = height;
+            height = tmp;
+          }
         } else if (type == 'audio') {
           hasAudio = true;
           final props = stream.getAllProperties();
@@ -135,13 +182,15 @@ class FfmpegService {
         durationMs: (durationSec * 1000).round(),
         hasAudio: hasAudio,
         audioChannels: audioChannels,
+        fileSizeBytes: fileSizeBytes,
       );
     } catch (_) {
-      return const VideoProbeInfo(
+      return VideoProbeInfo(
         codec: 'h264',
         width: 1920,
         height: 1080,
         durationMs: 0,
+        fileSizeBytes: fileSizeBytes,
       );
     }
   }
@@ -466,10 +515,128 @@ class FfmpegService {
     return outPath;
   }
 
-  /// Exports the final dubbed video with Khmer Edge TTS audio overlay,
-  /// dialogue-gated 100% original speech muting (keeping music, ambient SFX &
-  /// singing 100% untouched), pitch-preserving speed alignment, live FFmpeg
-  /// progress updates, and fast `ultrafast` H.265 → H.264.
+  /// Muxes the synchronized Khmer dubbed voice track + dialogue-gated original
+  /// audio (`+1s` hold) directly into a temporary Preview MP4 using instant
+  /// `-c:v copy` (zero video re-encoding -> finishes in ~1–2 seconds!) so the
+  /// user can preview the exact dubbed video directly inside Editor BEFORE Export!
+  Future<String> buildDubbedPreviewVideo({
+    required VideoProject project,
+    required bool removeOriginalVoice,
+    required bool keepBackgroundMusic,
+    required bool alignSpeechSpeedPreservePitch,
+    void Function(double progress, String status)? onProgress,
+  }) async {
+    if (!await File(project.videoPath).exists()) {
+      throw Exception('រកមិនឃើញឯកសារវីដេអូដើម៖ ${project.videoPath}');
+    }
+
+    final voicedSegments = project.segments
+        .where((s) => isValidAudioFile(s.ttsAudioPath))
+        .toList();
+    if (voicedSegments.isEmpty) {
+      throw Exception('មិនទាន់មានសំឡេងខ្មែរសម្រាប់បញ្ចូល Preview ទេ');
+    }
+
+    onProgress?.call(0.15, 'កំពុងត្រៀមបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូ Preview...');
+    final probe = await probeVideo(project.videoPath);
+
+    final tempDir = await getTemporaryDirectory();
+    final previewDir = Directory(p.join(tempDir.path, 'khmerdub_preview'));
+    if (!await previewDir.exists()) {
+      await previewDir.create(recursive: true);
+    }
+    // Remove any older preview MP4 for this project to keep phone storage tidy.
+    try {
+      await for (final entity in previewDir.list()) {
+        if (entity is File &&
+            p.basename(entity.path).startsWith('${project.id}_preview_')) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final outPath = p.join(previewDir.path, '${project.id}_preview_$ts.mp4');
+
+    final List<String> tempCleanupPaths = [];
+    try {
+      onProgress?.call(0.35, 'កំពុងតម្រឹមសំឡេងខ្មែរត្រូវមាត់សម្រាប់ Preview...');
+      final mixedVoiceTrack = await _buildAlignedVoiceTrack(
+        projectId: project.id,
+        segments: voicedSegments,
+        totalDurationMs: math.max(
+          probe.durationMs,
+          voicedSegments.map((s) => s.endMs).reduce(math.max) + 1000,
+        ),
+        alignSpeechSpeedPreservePitch: alignSpeechSpeedPreservePitch,
+        tempFilesOut: tempCleanupPaths,
+      );
+
+      if (!isValidAudioFile(mixedVoiceTrack)) {
+        throw Exception('បង្កើតសំឡេង Preview មិនបានសម្រេច');
+      }
+
+      onProgress?.call(0.68, 'កំពុងបញ្ចូលសំឡេងទៅក្នុងវីដេអូ Preview (-c:v copy)...');
+      const preInput = '-y -nostdin -threads 0';
+      const audioOut =
+          '-c:v copy -c:a aac -b:a 160k -ar 48000 -ac 2 -avoid_negative_ts make_zero -movflags +faststart';
+
+      final String cmd;
+      if (!probe.hasAudio) {
+        cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
+            '-filter_complex "[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[dub]" '
+            '-map 0:v:0 -map "[dub]" -shortest $audioOut ${_quote(outPath)}';
+      } else if (removeOriginalVoice) {
+        final gatedFilter = buildDialogueGatedAudioFilter(project.segments);
+        cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
+            '-filter_complex "$gatedFilter;'
+            '[orig]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[origSync];'
+            '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+            '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
+      } else {
+        final origVolume = keepBackgroundMusic ? 0.28 : 0.35;
+        cmd = '$preInput -i ${_quote(project.videoPath)} -i ${_quote(mixedVoiceTrack)} '
+            '-filter_complex "[0:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=$origVolume[origSync];'
+            '[1:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=1.18[dub];'
+            '[origSync][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]" '
+            '-map 0:v:0 -map "[aout]" $audioOut ${_quote(outPath)}';
+      }
+
+      final session = await _executeAsyncWithLogs(
+        cmd,
+        expectedDurationMs: probe.durationMs,
+        onFraction: (frac) {
+          onProgress?.call(
+            0.68 + frac.clamp(0.0, 1.0) * 0.30,
+            'កំពុងបញ្ចូលសំឡេងទៅក្នុងវីដេអូ Preview (${(frac * 100).round()}%)...',
+          );
+        },
+      );
+      final rc = await session.getReturnCode();
+      if (!ReturnCode.isSuccess(rc) || !await File(outPath).exists()) {
+        throw Exception(
+          'បញ្ចូលសំឡេង Preview បរាជ័យ (FFmpeg Exit ${rc?.getValue()}):\n'
+          '${await _formatFailureLog(session)}',
+        );
+      }
+
+      onProgress?.call(1.0, 'បញ្ចូលសំឡេងទៅក្នុងវីដេអូ Preview រួចរាល់ 100%');
+      return outPath;
+    } finally {
+      for (final pTmp in tempCleanupPaths) {
+        try {
+          final f = File(pTmp);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Exports the final dubbed video as fast direct **H.264**:
+  /// - Instant 0.1s file copy if a matching zero-copy H.264 Preview MP4 was already baked!
+  /// - Zero-copy `-c:v copy` (no video re-encode!) whenever source is already H.264.
+  /// - Direct GPU `h264_mediacodec` -> ARM64 Turbo `libx264` when converting H.265 -> H.264.
   Future<String> exportDubbedVideo({
     required VideoProject project,
     required ExportFormat format,
@@ -497,7 +664,7 @@ class FfmpegService {
         ? '1080p_h264'
         : format == ExportFormat.hd720
             ? '720p_h264'
-            : (isHevc ? 'orig_h264' : 'orig');
+            : (isHevc ? 'orig_h264' : 'orig_h264');
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final outPath =
         p.join(outDir.path, '${safeName}_khmer_${suffix}_$timestamp.mp4');
@@ -514,6 +681,23 @@ class FfmpegService {
       sourceHeight: probe.height,
     );
     final bool isZeroCopy = swCodecArgs.trim() == '-c:v copy';
+
+    // ULTRA-FAST PATH 0 (<0.2s!): If the baked H.264 Preview MP4 already matches
+    // the exact audio mix settings and needs zero video re-encoding, copy it straight!
+    final previewPath = project.previewVideoPath;
+    if (isZeroCopy &&
+        voicedSegments.isNotEmpty &&
+        previewPath != null &&
+        previewPath.isNotEmpty &&
+        project.previewRemovedOriginalVoice == removeOriginalVoice &&
+        await File(previewPath).exists() &&
+        await File(previewPath).length() > 1024) {
+      onProgress?.call(0.75, 'ប្រើវីដេអូ H.264 Preview ផ្ទាល់ភ្លាមៗ (មិនបាច់បម្លែង)...');
+      await File(previewPath).copy(outPath);
+      onProgress?.call(1.0, 'នាំចេញវីដេអូ H.264 រួចរាល់ 100%');
+      return outPath;
+    }
+
     final bool canTryHw = !isZeroCopy && await _hasHardwareH264Encoder();
     final String? hwCodecArgs = canTryHw
         ? buildVideoCodecArgs(

@@ -385,7 +385,39 @@ class AppState extends ChangeNotifier {
   void toggleActiveProjectRemoveOriginalVoice(bool value) {
     final proj = activeProject;
     if (proj == null) return;
-    _replaceProject(proj.copyWith(removeOriginalVoice: value));
+    final updated = proj.copyWith(
+      removeOriginalVoice: value,
+      clearPreviewVideoPath: true,
+    );
+    _replaceProject(updated);
+    if (updated.hasGeneratedVoices && !_isGeneratingVoices && !_isExportingVideo) {
+      unawaited(_rebuildPreviewVideoQuietly(updated));
+    }
+  }
+
+  Future<void> _rebuildPreviewVideoQuietly(VideoProject proj) async {
+    try {
+      final previewPath = await ffmpegService.buildDubbedPreviewVideo(
+        project: proj,
+        removeOriginalVoice: proj.removeOriginalVoice,
+        keepBackgroundMusic: !proj.removeOriginalVoice,
+        alignSpeechSpeedPreservePitch: _settings.alignSpeechSpeedPreservePitch,
+      );
+      final latest = _projects.firstWhere(
+        (p) => p.id == proj.id,
+        orElse: () => proj,
+      );
+      if (latest.removeOriginalVoice == proj.removeOriginalVoice) {
+        _replaceProject(
+          latest.copyWith(
+            previewVideoPath: previewPath,
+            previewRemovedOriginalVoice: proj.removeOriginalVoice,
+          ),
+        );
+      }
+    } catch (_) {
+      // Fallback live overlay still works seamlessly if quiet rebuild fails.
+    }
   }
 
   /// Cancels any active Editor pipeline (Translate, TTS, or Export) immediately.
@@ -870,7 +902,7 @@ class AppState extends ChangeNotifier {
     );
 
     try {
-      final updatedProj = await _executeTtsWithCheckpoints(
+      var updatedProj = await _executeTtsWithCheckpoints(
         proj,
         isCancelled: () => _editorCancelRequested,
         onStatusMessage: (msg) {
@@ -878,7 +910,7 @@ class AppState extends ChangeNotifier {
           notifyListeners();
         },
         onProgress: (done, total, seg) {
-          _editorProgress = total > 0 ? done / total : 1.0;
+          _editorProgress = total > 0 ? (done / total) * 0.80 : 0.80;
           _editorStatusText = 'Edge TTS: $done/$total ឃ្លា';
           notifyListeners();
           unawaited(
@@ -891,8 +923,42 @@ class AppState extends ChangeNotifier {
       );
 
       _replaceProject(updatedProj);
+
+      // Automatically bake synchronized Khmer audio into Preview MP4 (-c:v copy ~1-2s)
+      // so Editor Video Player previews the REAL dubbed video BEFORE Export!
+      if (!_editorCancelRequested && updatedProj.hasGeneratedVoices) {
+        _editorProgress = 0.84;
+        _editorStatusText = 'កំពុងបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូ Preview...';
+        notifyListeners();
+        try {
+          final previewPath = await ffmpegService.buildDubbedPreviewVideo(
+            project: updatedProj,
+            removeOriginalVoice: updatedProj.removeOriginalVoice,
+            keepBackgroundMusic: !updatedProj.removeOriginalVoice,
+            alignSpeechSpeedPreservePitch:
+                _settings.alignSpeechSpeedPreservePitch,
+            onProgress: (p, status) {
+              _editorProgress = 0.82 + (p.clamp(0.0, 1.0) * 0.17);
+              _editorStatusText = status;
+              notifyListeners();
+            },
+          );
+          updatedProj = updatedProj.copyWith(
+            previewVideoPath: previewPath,
+            previewRemovedOriginalVoice: updatedProj.removeOriginalVoice,
+            statusMessage: 'Preview សំឡេងខ្មែររួចរាល់ (មុន Export)',
+          );
+          _replaceProject(updatedProj);
+          _editorStatusText = 'បានបញ្ចូលសំឡេងទៅវីដេអូ Preview រួចរាល់ 100% — ចុច Play ស្តាប់មុន Export!';
+        } catch (_) {
+          // Keep all generated TTS clips safe even if preview mux fails on exotic container.
+          _editorStatusText = 'បង្កើតសំឡេង Edge TTS រួចរាល់ 100%';
+        }
+      } else {
+        _editorStatusText = 'បង្កើតសំឡេង Edge TTS រួចរាល់ 100%';
+      }
+
       _editorProgress = 1.0;
-      _editorStatusText = 'បង្កើតសំឡេង Edge TTS រួចរាល់ 100%';
       unawaited(refreshTtsCacheSize());
     } catch (e) {
       if (_editorCancelRequested) {
@@ -1048,6 +1114,7 @@ class AppState extends ChangeNotifier {
     _replaceProject(
       proj.copyWith(
         segments: nextSegs,
+        clearPreviewVideoPath: true,
         checkpoint: proj.checkpoint.copyWith(
           completedTtsSegmentIds: nextCompletedIds,
           exportCompleted: false,
@@ -1072,6 +1139,7 @@ class AppState extends ChangeNotifier {
     _replaceProject(
       proj.copyWith(
         segments: nextSegs,
+        clearPreviewVideoPath: true,
         checkpoint: proj.checkpoint.copyWith(
           completedTtsSegmentIds: nextCompletedIds,
           exportCompleted: false,
@@ -1097,6 +1165,7 @@ class AppState extends ChangeNotifier {
     _replaceProject(
       proj.copyWith(
         segments: nextSegs,
+        clearPreviewVideoPath: true,
         checkpoint: proj.checkpoint.copyWith(
           completedTtsSegmentIds: nextCompletedIds,
           exportCompleted: false,

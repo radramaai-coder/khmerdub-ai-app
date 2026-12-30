@@ -85,7 +85,7 @@ class AppSettings {
     this.femaleVoice = 'km-KH-SreymomNeural',
     this.removeOriginalVoiceOnExport = true,
     this.alignSpeechSpeedPreservePitch = true,
-    this.defaultExportFormat = ExportFormat.hd1080,
+    this.defaultExportFormat = ExportFormat.original,
     this.autoExportBatch = true,
     this.backgroundMusicBatch = false,
     this.parallelTtsConcurrency = 3,

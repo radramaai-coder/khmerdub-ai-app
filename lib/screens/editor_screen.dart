@@ -184,9 +184,24 @@ class _EditorScreenState extends State<EditorScreen>
     return _segmentKeys.putIfAbsent(segmentId, () => GlobalKey());
   }
 
+  bool _isPlayingBakedPreview = false;
+
   void _syncVideoController(VideoProject? project) {
-    final targetPath = project?.videoPath;
-    if (targetPath == _loadedVideoPath) return;
+    final bakedPreview = project?.previewVideoPath;
+    final hasBakedPreview = _previewDubEnabled &&
+        bakedPreview != null &&
+        bakedPreview.isNotEmpty &&
+        File(bakedPreview).existsSync();
+    final targetPath = hasBakedPreview ? bakedPreview : project?.videoPath;
+    if (targetPath == _loadedVideoPath &&
+        hasBakedPreview == _isPlayingBakedPreview) {
+      return;
+    }
+
+    final int resumePosMs = _videoController != null &&
+            _videoController!.value.isInitialized
+        ? _videoController!.value.position.inMilliseconds
+        : (project?.lastVideoPositionMs ?? 0);
 
     _stopHighFreqSyncTimer();
     _stopPreviewDubAudio();
@@ -194,6 +209,7 @@ class _EditorScreenState extends State<EditorScreen>
     _videoController?.dispose();
     _videoController = null;
     _loadedVideoPath = targetPath;
+    _isPlayingBakedPreview = hasBakedPreview;
     _lastReportedPosMs = 0;
     _lastReportedPosTime = null;
     _activeSegmentIndex = -1;
@@ -208,13 +224,13 @@ class _EditorScreenState extends State<EditorScreen>
         File(targetPath).existsSync()) {
       final controller = VideoPlayerController.file(File(targetPath));
       _videoController = controller;
-      final savedPosMs = project?.lastVideoPositionMs ?? 0;
       controller.initialize().then((_) async {
         if (!mounted) return;
         _lastAppliedVideoVolume = _isMuted ? 0.0 : 1.0;
         await controller.setVolume(_lastAppliedVideoVolume);
-        if (savedPosMs > 0 && savedPosMs < controller.value.duration.inMilliseconds) {
-          await controller.seekTo(Duration(milliseconds: savedPosMs));
+        if (resumePosMs > 0 &&
+            resumePosMs < controller.value.duration.inMilliseconds) {
+          await controller.seekTo(Duration(milliseconds: resumePosMs));
         }
         if (mounted) {
           _updateActiveSegmentForPosition(
@@ -252,13 +268,31 @@ class _EditorScreenState extends State<EditorScreen>
     setState(() {});
   }
 
-  /// Synchronizes real-time Khmer Edge TTS playback (with 60ms pre-trigger
-  /// lookahead + exact playback-rate alignment matching Export!) AND dialogue-gated
-  /// 100% original voice muting (+1s tail hold after speech ends) before exporting!
+  /// Synchronizes Preview audio:
+  /// - When playing the **baked Preview MP4** (auto-muxed right after Button 2
+  ///   «២. បង្កើតសំឡេង»!), the Khmer dub + dialogue-gated music/SFX are ALREADY
+  ///   mixed natively inside the MP4 (100% frame-accurate, zero dual-player lag!).
+  /// - Otherwise falls back to strict on-mouth real-time overlay (zero early pre-trigger!).
   void _syncLiveDubPreviewAudio(int posMs, {required bool isPlaying}) {
     final appState = context.read<AppState>();
     final project = appState.activeProject;
     if (project == null) return;
+
+    // Baked Preview MP4 already has exact Khmer dubbing + dialogue-gated original audio mixed in!
+    if (_isPlayingBakedPreview) {
+      if (_currentPreviewSegmentId != null) {
+        _stopPreviewDubAudio();
+      }
+      _wasVideoPlaying = isPlaying;
+      _isInSpokenDialogue = isPlaying &&
+          EditorScreen.isOriginalAudioMutedAt(
+            project.segments,
+            posMs,
+            tailHoldMs: 1000,
+          );
+      _setVideoVolumeGuarded(_isMuted ? 0.0 : 1.0);
+      return;
+    }
 
     if (!isPlaying) {
       if (_wasVideoPlaying) {
@@ -271,11 +305,10 @@ class _EditorScreenState extends State<EditorScreen>
     }
 
     _wasVideoPlaying = true;
-    // 60ms pre-trigger lookahead compensates Android MediaPlayer MP3 startup latency!
-    final int triggerPosMs = posMs + 60;
+    // STRICT LIP-ONSET: NEVER trigger before posMs >= seg.startMs!
     final spokenIdx = EditorScreen.findSpokenSegmentIndex(
       project.segments,
-      triggerPosMs,
+      posMs,
     );
     final isGatedMutedWindow = EditorScreen.isOriginalAudioMutedAt(
       project.segments,
@@ -288,9 +321,6 @@ class _EditorScreenState extends State<EditorScreen>
       (s) => s.ttsAudioPath != null && s.ttsAudioPath!.isNotEmpty,
     );
 
-    // 1. Exact Dialogue-Gated Original Video Volume:
-    //    - Inside spoken dialogue + 1.0s tail hold when Remove Voice is ON -> 0% (100% muted!)
-    //    - After 1.0s post-speech gap (music / ambient SFX / singing) -> 100% original!
     final double targetVideoVol;
     if (_isMuted) {
       targetVideoVol = 0.0;
@@ -306,7 +336,6 @@ class _EditorScreenState extends State<EditorScreen>
     }
     _setVideoVolumeGuarded(targetVideoVol);
 
-    // 2. Real-Time Khmer Edge TTS Dub Playback:
     if (!_previewDubEnabled || _isMuted) {
       if (_currentPreviewSegmentId != null) {
         _stopPreviewDubAudio();
@@ -365,8 +394,9 @@ class _EditorScreenState extends State<EditorScreen>
       await _previewDubPlayer.stop();
       await _previewDubPlayer.setVolume(1.0);
       final clampedRate = playbackRate.clamp(1.0, 1.95);
-      // Skip Edge TTS MP3 ~90ms leading silence so voice opens right on the character's lips!
-      final int seekMs = 90 + (startOffsetMs * clampedRate).round();
+      final int seekMs = startOffsetMs > 80
+          ? (startOffsetMs * clampedRate).round()
+          : 0;
       await _previewDubPlayer.play(
         DeviceFileSource(filePath),
         position: Duration(milliseconds: seekMs),
@@ -1000,7 +1030,9 @@ class _EditorScreenState extends State<EditorScreen>
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Preview សំឡេងខ្មែរមុន Export ($dubbedCount/${project.segments.length})',
+                                    _isPlayingBakedPreview && _previewDubEnabled
+                                        ? 'Preview វីដេអូបញ្ចូលសំឡេងខ្មែរ ($dubbedCount/${project.segments.length})'
+                                        : 'Preview សំឡេងខ្មែរមុន Export ($dubbedCount/${project.segments.length})',
                                     style: const TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
@@ -1009,9 +1041,11 @@ class _EditorScreenState extends State<EditorScreen>
                                   ),
                                   Text(
                                     _previewDubEnabled
-                                        ? (project.removeOriginalVoice
-                                            ? 'ចាក់សំឡេង Edge TTS + បិទសំឡេងនិយាយដើម 100% ពេលចាក់វីដេអូ'
-                                            : 'ចាក់សំឡេង Edge TTS លាយជាមួយសំឡេងដើម 28%')
+                                        ? (_isPlayingBakedPreview
+                                            ? 'បានបញ្ចូលសំឡេងខ្មែរទៅក្នុងវីដេអូរួចរាល់ 100% • ត្រូវមាត់តួអង្គមុន Export'
+                                            : (project.removeOriginalVoice
+                                                ? 'ចាក់សំឡេង Edge TTS + បិទសំឡេងនិយាយដើម 100% ពេលចាក់វីដេអូ'
+                                                : 'ចាក់សំឡេង Edge TTS លាយជាមួយសំឡេងដើម 28%'))
                                         : 'កំពុងស្តាប់សំឡេងវីដេអូដើម (បើកវិញដើម្បី Preview)',
                                     style: const TextStyle(
                                       fontSize: 10.5,

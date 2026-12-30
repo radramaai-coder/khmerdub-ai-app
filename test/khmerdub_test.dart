@@ -745,7 +745,7 @@ void main() {
         localEndMs: 3650,
         maxDurationMs: 5000,
       );
-      expect(snappedStart, inInclusiveRange(1440, 1520)); // Locked right before 1500ms onset!
+      expect(snappedStart, inInclusiveRange(1500, 1530)); // Never starts before 1500ms lip onset!
       expect(snappedEnd, inInclusiveRange(3400, 3480)); // Locked right after 3400ms offset!
     });
 
@@ -759,8 +759,8 @@ void main() {
         sampleRate: 16000,
         timestampsSec: const [0.14, 0.85, 1.90],
       );
-      expect(s1, equals(1000)); // 900 + 140 - 40
-      expect(e1, equals(2960)); // 900 + 1900 + 160
+      expect(s1, equals(1040)); // 900 + 140 (0ms early pull!)
+      expect(e1, equals(2950)); // 900 + 1900 + 150
 
       // Without token timestamps, falls back strictly to unpadded raw VAD bounds (1000ms..3000ms)
       final (s2, e2) = SherpaOnnxService.refineWindowTimestamps(
@@ -958,6 +958,43 @@ void main() {
         mp3[o + 3] = 0xC0;
       }
       expect(EdgeTtsService.measureMp3DurationMs(mp3), equals(2400));
+    });
+
+    test('v2.0.0 Direct H.264 default, baked Preview MP4 state, and real Merge dimensions/MB formatting', () {
+      // Direct H.264 (Original) is now the default export format for zero unnecessary conversion
+      final defaults = AppSettings();
+      expect(defaults.defaultExportFormat, equals(ExportFormat.original));
+
+      // VideoProject persists previewVideoPath & previewRemovedOriginalVoice and clears cleanly
+      final now = DateTime(2026, 12, 30);
+      final proj = VideoProject(
+        id: 'p_preview',
+        title: 'EP01.mp4',
+        videoPath: '/tmp/EP01.mp4',
+        previewVideoPath: '/tmp/khmerdub_preview/p_preview.mp4',
+        previewRemovedOriginalVoice: true,
+        createdAt: now,
+        updatedAt: now,
+      );
+      final restored = VideoProject.fromJson(proj.toJson());
+      expect(restored.previewVideoPath, equals('/tmp/khmerdub_preview/p_preview.mp4'));
+      expect(restored.previewRemovedOriginalVoice, isTrue);
+
+      final cleared = restored.copyWith(clearPreviewVideoPath: true);
+      expect(cleared.previewVideoPath, isNull);
+
+      // VideoProbeInfo real dimensions & byte size formatter
+      const probe = VideoProbeInfo(
+        codec: 'h264',
+        width: 1080,
+        height: 1920,
+        durationMs: 62000,
+        hasAudio: true,
+        fileSizeBytes: 25 * 1024 * 1024,
+      );
+      expect(probe.formattedDimensions, equals('1080×1920'));
+      expect(VideoProbeInfo.formatBytes(probe.fileSizeBytes), equals('25.0 MB'));
+      expect(VideoProbeInfo.formatBytes(1536 * 1024 * 1024), equals('1.50 GB'));
     });
   });
 

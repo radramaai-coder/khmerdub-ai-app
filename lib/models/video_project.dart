@@ -126,6 +126,8 @@ class VideoProject {
   final String title;
   final String videoPath;
   final String? thumbnailPath;
+  final String? previewVideoPath;
+  final bool? previewRemovedOriginalVoice;
   final String? exportedVideoPath;
   final String? exportedSrtPath;
   final String sourceCodec;
@@ -148,6 +150,8 @@ class VideoProject {
     required this.title,
     required this.videoPath,
     this.thumbnailPath,
+    this.previewVideoPath,
+    this.previewRemovedOriginalVoice,
     this.exportedVideoPath,
     this.exportedSrtPath,
     this.sourceCodec = 'h264',
@@ -226,6 +230,9 @@ class VideoProject {
     String? title,
     String? videoPath,
     String? thumbnailPath,
+    String? previewVideoPath,
+    bool? previewRemovedOriginalVoice,
+    bool clearPreviewVideoPath = false,
     String? exportedVideoPath,
     String? exportedSrtPath,
     String? sourceCodec,
@@ -249,6 +256,12 @@ class VideoProject {
       title: title ?? this.title,
       videoPath: videoPath ?? this.videoPath,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      previewVideoPath: clearPreviewVideoPath
+          ? null
+          : (previewVideoPath ?? this.previewVideoPath),
+      previewRemovedOriginalVoice: clearPreviewVideoPath
+          ? null
+          : (previewRemovedOriginalVoice ?? this.previewRemovedOriginalVoice),
       exportedVideoPath: exportedVideoPath ?? this.exportedVideoPath,
       exportedSrtPath: exportedSrtPath ?? this.exportedSrtPath,
       sourceCodec: sourceCodec ?? this.sourceCodec,
@@ -274,6 +287,8 @@ class VideoProject {
         'title': title,
         'videoPath': videoPath,
         'thumbnailPath': thumbnailPath,
+        'previewVideoPath': previewVideoPath,
+        'previewRemovedOriginalVoice': previewRemovedOriginalVoice,
         'exportedVideoPath': exportedVideoPath,
         'exportedSrtPath': exportedSrtPath,
         'sourceCodec': sourceCodec,
@@ -305,6 +320,9 @@ class VideoProject {
       title: json['title'] as String? ?? 'Untitled Video',
       videoPath: json['videoPath'] as String? ?? '',
       thumbnailPath: json['thumbnailPath'] as String?,
+      previewVideoPath: json['previewVideoPath'] as String?,
+      previewRemovedOriginalVoice:
+          json['previewRemovedOriginalVoice'] as bool?,
       exportedVideoPath: json['exportedVideoPath'] as String?,
       exportedSrtPath: json['exportedSrtPath'] as String?,
       sourceCodec: json['sourceCodec'] as String? ?? 'h264',

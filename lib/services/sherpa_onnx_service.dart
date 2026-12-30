@@ -125,8 +125,9 @@ class SherpaOnnxService {
 
     final validTs = timestampsSec.where((t) => t.isFinite && t >= 0.0).toList();
     if (validTs.isNotEmpty) {
-      final firstMs = padStartMs + (validTs.first * 1000).round() - 40;
-      final lastMs = padStartMs + (validTs.last * 1000).round() + 160;
+      // Strict lip-onset alignment: start right at the first spoken token (0ms early pull!).
+      final firstMs = padStartMs + (validTs.first * 1000).round();
+      final lastMs = padStartMs + (validTs.last * 1000).round() + 150;
       final int anchoredStart = firstMs.clamp(padStartMs, math.max(padStartMs, padEndMs - 200)).toInt();
       final int anchoredEnd = math
           .max(anchoredStart + 250, lastMs)

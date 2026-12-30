@@ -381,25 +381,33 @@ class GeminiService {
     int startFrame = (localStartMs ~/ fm).clamp(0, n - 1);
     int endFrame = (localEndMs ~/ fm).clamp(startFrame, n - 1);
 
-    // 1. Refine speech onset (mouth open): ±500ms local search
-    if (rms[startFrame] < thresh) {
+    // 1. STRICT LIP-ONSET ALIGNMENT (NEVER start before the character's mouth opens!):
+    // Require 2 consecutive voiced frames >= thresh so ambient clicks/breaths never pull start early.
+    bool isConfirmedOnset(int f) =>
+        f < n &&
+        rms[f] >= thresh &&
+        (f + 1 >= n || rms[f + 1] >= stayThresh);
+
+    if (!isConfirmedOnset(startFrame)) {
+      // Currently in leading silence/breath -> advance forward to the EXACT spoken onset frame!
       final maxFwd = math.min(
         n - 1,
-        math.min(startFrame + 50, math.max(startFrame, endFrame - 20)),
+        math.min(startFrame + 55, math.max(startFrame, endFrame - 20)),
       );
       for (int f = startFrame; f <= maxFwd; f++) {
-        if (rms[f] >= thresh) {
-          startFrame = math.max(0, f - 4); // 40ms consonant pre-margin
+        if (isConfirmedOnset(f)) {
+          startFrame = f; // Strict 0ms early pull: voice NEVER speaks before lips open!
           break;
         }
       }
     } else {
-      final minBack = math.max(0, startFrame - 50);
+      // Already mid-word -> rewind only while energy is strictly strong speech (never into quiet lead-in).
+      final minBack = math.max(0, startFrame - 35);
       int f = startFrame;
-      while (f > minBack && rms[f - 1] >= stayThresh) {
+      while (f > minBack && rms[f - 1] >= thresh) {
         f--;
       }
-      startFrame = math.max(0, f - 4);
+      startFrame = f;
     }
 
     // 2. Refine speech offset (mouth close): ±500ms local search
@@ -407,7 +415,7 @@ class GeminiService {
       final minBack = math.max(startFrame + 25, endFrame - 50);
       for (int f = endFrame; f >= minBack; f--) {
         if (rms[f] >= thresh) {
-          endFrame = math.min(n - 1, f + 6); // 60ms natural tail margin
+          endFrame = math.min(n - 1, f + 5); // 50ms natural tail release
           break;
         }
       }
@@ -417,7 +425,7 @@ class GeminiService {
       while (f < maxFwd && rms[f + 1] >= stayThresh) {
         f++;
       }
-      endFrame = math.min(n - 1, f + 6);
+      endFrame = math.min(n - 1, f + 5);
     }
 
     final int snappedStart = (startFrame * fm).clamp(0, math.max(0, maxDurationMs - 200)).toInt();
@@ -429,8 +437,8 @@ class GeminiService {
   }
 
   /// Extracts exact measured acoustic voice-activity windows (`MM:SS.mmm–MM:SS.mmm`)
-  /// from [envelope] so Gemini can anchor every spoken sentence to the true
-  /// waveform clock across the entire 1-minute chunk with zero cumulative drift!
+  /// from [envelope] starting strictly at confirmed voice onset (zero early lead-in!)
+  /// so Gemini anchors every spoken sentence directly to the speaker's mouth opening.
   static List<(int startMs, int endMs)> extractAcousticSpeechAnchors(
     SpeechEnvelope envelope, {
     required int chunkDurationMs,
@@ -454,8 +462,9 @@ class GeminiService {
 
     void flush() {
       if (runStart != null && lastVoiced >= runStart! && voicedCount >= minFrames) {
-        final sMs = math.max(0, (runStart! - 2) * fm);
-        final eMs = math.min(chunkDurationMs, (lastVoiced + 4) * fm);
+        // Strict onset: NEVER subtract pre-speech frames before character speaks!
+        final sMs = math.max(0, runStart! * fm);
+        final eMs = math.min(chunkDurationMs, (lastVoiced + 3) * fm);
         if (eMs - sMs >= minSpeechMs) {
           anchors.add((sMs, eMs));
         }
@@ -887,7 +896,7 @@ This audio clip is EXACTLY $chunkEndClock long (00:00.000 to $chunkEndClock).$an
 Transcribe EVERY SINGLE human spoken dialogue line word-for-word from 00:00.000 all the way to $chunkEndClock.
 CRITICAL RULES:
 1. ZERO OMISSIONS: NEVER skip, summarize, or drop ANY spoken phrase — capture whispers, quick 1-word replies ("Yes", "No", "Wait", "Hey"), emotional exclamations, overlapping back-to-back replies, AND speech near the very end ($chunkEndClock).
-2. EXACT MINUTE/SECOND LIP-SYNC TIMING: Align start/end strictly to the true millisecond clock (00:00.000–$chunkEndClock) using the measured acoustic voice windows above so timestamps NEVER drift early or late.
+2. STRICT LIP-ONSET TIMING (NEVER EARLY!): Wait until the EXACT millisecond the speaker's mouth opens and the FIRST audible spoken syllable begins before setting "start". NEVER start early during pre-speech silence, inhalation, or scene lead-in! Align strictly to the measured acoustic voice windows above within 00:00.000–$chunkEndClock.
 3. SKIP PURE NON-SPEECH & SINGING: Omit instrumental music, singing/song lyrics, sound effects, and silence. If no speech exists, return [].
 4. COMPLETE NATURAL PHRASES (AT LEAST 40–50 CHARACTERS): Combine continuous speech by the same speaker into complete, grammatically natural sentences of AT LEAST 40–50+ characters (typically 2.5s–7.0s) instead of choppy short fragments, so transcription and dubbing stay maximally accurate and natural. Only emit a shorter line when a speaker genuinely pauses (>0.45s silence) or switches to another speaker.
 5. NO HALLUCINATION: Never repeat the same word/phrase in a loop.

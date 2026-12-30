@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../models/batch_item.dart';
 import '../models/video_project.dart';
 import '../providers/app_state.dart';
+import '../services/ffmpeg_service.dart';
 import '../theme/app_theme.dart';
 
 class BatchScreen extends StatelessWidget {
@@ -939,13 +940,84 @@ class _AutoMergeBottomSheet extends StatefulWidget {
 
 class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
   final Set<String> _selectedIds = {};
+  final Map<String, VideoProbeInfo> _realProbes = {};
   MergeResolutionMode _resolutionMode = MergeResolutionMode.original;
+  bool _isProbingRealSizes = false;
 
   @override
   void initState() {
     super.initState();
-    final completed = context.read<AppState>().completedProjectsForMerge;
+    final state = context.read<AppState>();
+    final completed = state.completedProjectsForMerge;
     _selectedIds.addAll(completed.map((p) => p.id));
+    _probeRealVideoMetadata(state, completed);
+  }
+
+  Future<void> _probeRealVideoMetadata(
+    AppState state,
+    List<VideoProject> projects,
+  ) async {
+    if (projects.isEmpty) return;
+    setState(() => _isProbingRealSizes = true);
+    try {
+      await Future.wait(
+        projects.map((proj) async {
+          final targetPath = (proj.exportedVideoPath != null &&
+                  proj.exportedVideoPath!.isNotEmpty &&
+                  File(proj.exportedVideoPath!).existsSync())
+              ? proj.exportedVideoPath!
+              : proj.videoPath;
+          final probe = await state.ffmpegService.probeVideo(targetPath);
+          if (mounted) {
+            setState(() {
+              _realProbes[proj.id] = probe;
+            });
+          }
+        }),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isProbingRealSizes = false);
+      }
+    }
+  }
+
+  String _formatDimsForSelected(List<VideoProject> completedOnly) {
+    final chosen =
+        completedOnly.where((p) => _selectedIds.contains(p.id)).toList();
+    if (chosen.isEmpty) return '';
+
+    int totalBytes = 0;
+    final Set<String> dimsSet = {};
+    for (final p in chosen) {
+      final probe = _realProbes[p.id];
+      final w = probe?.width ?? p.width;
+      final h = probe?.height ?? p.height;
+      if (w > 0 && h > 0) dimsSet.add('$w×$h');
+      if (probe != null && probe.fileSizeBytes > 0) {
+        totalBytes += probe.fileSizeBytes;
+      } else {
+        final fp = p.exportedVideoPath ?? p.videoPath;
+        try {
+          final f = File(fp);
+          if (f.existsSync()) totalBytes += f.lengthSync();
+        } catch (_) {}
+      }
+    }
+
+    final dimLabel = dimsSet.isEmpty
+        ? ''
+        : (dimsSet.length == 1
+            ? dimsSet.first
+            : '${dimsSet.first} (+${dimsSet.length - 1} ទំហំ)');
+    final sizeLabel =
+        totalBytes > 0 ? VideoProbeInfo.formatBytes(totalBytes) : '';
+    if (dimLabel.isNotEmpty && sizeLabel.isNotEmpty) {
+      return 'ទំហំពិត៖ $dimLabel • សរុប $sizeLabel';
+    }
+    if (dimLabel.isNotEmpty) return 'ទំហំពិត៖ $dimLabel';
+    if (sizeLabel.isNotEmpty) return 'ទំហំសរុប៖ $sizeLabel';
+    return '';
   }
 
   Future<void> _mergeSelected() async {
@@ -1011,6 +1083,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
     final state = context.watch<AppState>();
     // Strictly pull ONLY 100% completed videos!
     final completedOnly = state.completedProjectsForMerge;
+    final realSummary = _formatDimsForSelected(completedOnly);
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -1047,13 +1120,25 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
               ],
             ),
             const SizedBox(height: 4),
-            const Text(
-              'បង្ហាញតែវីដេអូដែលបានបកប្រែ និង Export រួចរាល់ 100% ប៉ុណ្ណោះ',
-              style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'បង្ហាញតែវីដេអូដែលបានបកប្រែ និង Export រួចរាល់ 100% ប៉ុណ្ណោះ',
+                    style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                  ),
+                ),
+                if (_isProbingRealSizes)
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
             ),
             const SizedBox(height: 14),
 
-            // Merge Resolution Selector (includes explicit Original Resolution option)
+            // Merge Resolution Selector (with real detected width×height & total MB!)
             const Text(
               'ទំហំវីដេអូពេលបញ្ចូល (Merge Resolution)',
               style: TextStyle(
@@ -1065,6 +1150,10 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
             const SizedBox(height: 8),
             ...MergeResolutionMode.values.map((mode) {
               final selected = _resolutionMode == mode;
+              final titleText = mode == MergeResolutionMode.original &&
+                      realSummary.isNotEmpty
+                  ? 'រក្សាទំហំដើម ($realSummary)'
+                  : mode.title;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 7),
                 child: InkWell(
@@ -1106,7 +1195,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                mode.title,
+                                titleText,
                                 style: const TextStyle(
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
@@ -1179,6 +1268,23 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                   itemBuilder: (_, idx) {
                     final proj = completedOnly[idx];
                     final checked = _selectedIds.contains(proj.id);
+                    final probe = _realProbes[proj.id];
+                    final realW = probe?.width ?? proj.width;
+                    final realH = probe?.height ?? proj.height;
+                    final realCodec = probe != null
+                        ? (probe.isH264 ? 'H.264' : probe.codec.toUpperCase())
+                        : proj.codecBadge;
+                    int bytes = probe?.fileSizeBytes ?? 0;
+                    if (bytes <= 0) {
+                      final fp = proj.exportedVideoPath ?? proj.videoPath;
+                      try {
+                        final f = File(fp);
+                        if (f.existsSync()) bytes = f.lengthSync();
+                      } catch (_) {}
+                    }
+                    final sizeStr =
+                        bytes > 0 ? ' • ${VideoProbeInfo.formatBytes(bytes)}' : '';
+
                     return InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () {
@@ -1234,7 +1340,7 @@ class _AutoMergeBottomSheetState extends State<_AutoMergeBottomSheet> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'រួចរាល់ 100% • ${proj.width}×${proj.height} (${proj.codecBadge})',
+                                    'ទំហំពិត $realW×$realH$sizeStr • $realCodec • ${proj.formattedDuration}',
                                     style: const TextStyle(
                                       fontSize: 11.5,
                                       color: AppColors.success,

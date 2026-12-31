@@ -1594,5 +1594,22 @@ void main() {
       expect(restored.speechRestoreDelayMs, equals(650));
       expect(defaults.copyWith(speechRestoreDelayMs: 2500).speechRestoreDelayMs, equals(1000));
     });
+
+    test('v3.0.2 buildSmoothSpeechAtempoChain uses two-stage cascaded atempo up to 2.0x', () {
+      expect(FfmpegService.buildSmoothSpeechAtempoChain(1.0), isEmpty);
+      expect(FfmpegService.buildSmoothSpeechAtempoChain(1.3), equals('atempo=1.300'));
+      // 2.0x splits into sqrt(2)=1.414 x 1.414 for cleaner undistorted Khmer speech
+      expect(
+        FfmpegService.buildSmoothSpeechAtempoChain(2.0),
+        equals('atempo=1.414,atempo=1.414'),
+      );
+      final maxFactor = FfmpegService.computeAlignedAtempoFactor(
+        actualTtsMs: 4200,
+        segmentStartMs: 0,
+        segmentDurationMs: 1500,
+        nextSegmentStartMs: 1600,
+      );
+      expect(maxFactor, equals(2.0));
+    });
   });
 }

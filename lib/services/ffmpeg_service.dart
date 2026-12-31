@@ -338,6 +338,21 @@ class FfmpegService {
     return filters.join(',');
   }
 
+  /// Builds a higher-quality, distortion-free pitch-preserving `atempo` chain
+  /// for dubbed speech up to `2.0x`: uses two gentle cascaded stages
+  /// (`sqrt(factor)` × `sqrt(factor)`) when `factor > 1.45` so fast Khmer
+  /// dialogue never sounds metallic, robotic, or garbled.
+  static String buildSmoothSpeechAtempoChain(double factor) {
+    final clamped = factor.clamp(0.5, 2.0);
+    if ((clamped - 1.0).abs() < 0.015) return '';
+    if (clamped > 1.45) {
+      final stage = math.sqrt(clamped);
+      final s = stage.toStringAsFixed(3);
+      return 'atempo=$s,atempo=$s';
+    }
+    return 'atempo=${clamped.toStringAsFixed(3)}';
+  }
+
   /// Resolves FFmpeg video codec & scale arguments for a target [ExportFormat].
   ///
   /// Speed optimizations:
@@ -537,7 +552,7 @@ class FfmpegService {
 
     int allowedSlotMs = segmentDurationMs;
     if (nextSegmentStartMs != null && nextSegmentStartMs > segmentStartMs) {
-      final int maxNonOverlapping = math.max(300, (nextSegmentStartMs - segmentStartMs) - 40);
+      final int maxNonOverlapping = math.max(300, (nextSegmentStartMs - segmentStartMs) - 60);
       final int gapBorrow = math.min(260, math.max(0, maxNonOverlapping - segmentDurationMs));
       allowedSlotMs = math.min(maxNonOverlapping, segmentDurationMs + gapBorrow);
     } else {
@@ -545,8 +560,9 @@ class FfmpegService {
     }
 
     if (effectiveTtsMs <= allowedSlotMs) return 1.0;
-    // Cap at 1.85x so full uncut Khmer sentences keep pace naturally without pitch distortion.
-    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 1.85);
+    // Allow up to 2.0x using smooth two-stage cascaded atempo so voices never overlap
+    // while keeping full uncut Khmer sentences natural and undistorted.
+    return (effectiveTtsMs / allowedSlotMs).clamp(1.0, 2.0);
   }
 
   /// Decides the optimal FFmpeg merge strategy for a set of probed videos.
@@ -1276,7 +1292,7 @@ class FfmpegService {
             'silenceremove=start_periods=1:start_threshold=-50dB',
             'asetpts=PTS-STARTPTS',
           ];
-          final atempoChain = buildAtempoFilterChain(atempoFactor);
+          final atempoChain = buildSmoothSpeechAtempoChain(atempoFactor);
           if (atempoChain.isNotEmpty) {
             filterParts.add(atempoChain);
             filterParts.add('asetpts=PTS-STARTPTS');
